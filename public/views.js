@@ -1,4 +1,4 @@
-import { date, defectReady, formatMoney, formatNumber, latestStage, priceReady, rowReady, stages, units } from './agent.js';
+import { calculationScope, date, defectReady, formatMoney, formatNumber, latestStage, nextUncalculatedDefect, priceReady, rowReady, stages, units } from './agent.js';
 import { icon as i } from './icons.js';
 
 export const h = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({
@@ -62,19 +62,22 @@ function topbar(state) {
 
 function taskHeader(state) {
   const { task, stage } = state;
-  const max = latestStage(task);
-  const versions = task.versions;
-  const active = versions.find((item) => item.id === task.activeVersion);
+  const max = latestStage(task, state.scope);
+  const scope = calculationScope(task, state.scope);
+  const active = scope.versions.find((item) => item.id === scope.activeVersion);
+  const defect = state.scope && (scope.defects[0] ?? chosenDefect(state));
   return `<header class="task-header">
     <div class="title-line"><h1 id="page-title">${h(task.title)}</h1>${pill(active?.reviewed ? 'Проверено' : 'Черновик', active?.reviewed ? 'success' : 'draft')}</div>
     <div class="task-meta">${i('building', 17)} <span>${h(task.object || 'Объект не указан')}</span>
       ${task.settings.region ? `<span class="meta-dot"></span><span>${h(task.settings.region)}</span>` : ''}
     </div>
+    ${defect && stage > 0 ? `<div class="scope-line"><span>${i('target', 17)} <strong>Дефект:</strong> ${h(defect.title)}</span>
+      ${button('К списку дефектов', 'task-defects', { style: 'quiet compact' })}</div>` : ''}
     <nav class="stepper" aria-label="Этапы задачи">
       ${stages.map((label, index) => {
         const current = index === stage;
         const done = index < max;
-        return `<button type="button" class="step${current ? ' current' : ''}${done ? ' done' : ''}" data-action="stage" data-id="${index}" ${current ? 'aria-current="step"' : ''} ${index > max && !(index === 4 && versions.length) ? 'disabled' : ''}>
+        return `<button type="button" class="step${current ? ' current' : ''}${done ? ' done' : ''}" data-action="stage" data-id="${index}" ${current ? 'aria-current="step"' : ''} ${index > max && !(index === 4 && scope.versions.length) ? 'disabled' : ''}>
           <span class="step-index">${done && !current ? i('check', 14) : index + 1}</span><span>${label}</span>
         </button>`;
       }).join('')}
@@ -103,15 +106,20 @@ function sourceForm(task, demo) {
   </section>`;
 }
 
-const defectStatus = (defect) => defect.deferred ? ['Нужно заключение', 'warning', 'alert'] : defect.confirmed ?
-  ['Уточнено', 'success', 'check'] : defect.qty ? ['Подтвердить', 'warning', 'target'] : ['Нужен обмер', 'neutral', 'ruler'];
+function defectStatus(defect) {
+  if (defect.activeVersion) return ['Рассчитано', 'success', 'check'];
+  if (defect.deferred) return ['Нужно заключение', 'warning', 'alert'];
+  if (defect.confirmed) return ['Уточнено', 'success', 'check'];
+  return defect.qty ? ['Подтвердить', 'warning', 'target'] : ['Нужен обмер', 'neutral', 'ruler'];
+}
 
 function defectsView(state, defect) {
   const { task } = state;
-  const done = task.defects.filter(defectReady).length;
+  const calculated = task.defects.filter((item) => item.activeVersion).length;
+  const done = calculated || task.defects.filter(defectReady).length;
   return `<section class="workspace-section defects-section">
     <div class="section-title defects-title"><h2>Дефекты задачи <span class="count">${task.defects.length}</span></h2>
-      <div class="completion"><span class="meter" aria-hidden="true"><span style="width:${100 * done / task.defects.length}%"></span></span><span>Уточнено ${done} из ${task.defects.length}</span></div>
+      <div class="completion"><span class="meter" aria-hidden="true"><span style="width:${100 * done / task.defects.length}%"></span></span><span>${calculated ? 'Рассчитано' : 'Уточнено'} ${done} из ${task.defects.length}</span></div>
     </div>
     <div class="defect-list" role="group" aria-label="Дефекты задачи">
       ${task.defects.map((item, index) => {
@@ -127,7 +135,7 @@ function defectsView(state, defect) {
     <div class="dialog-heading"><div class="agent-mark">${i('spark', 20)}</div><div><h2>Диалог по дефекту</h2><p>${h(defect.title)}</p></div>
       ${button('История', 'history', { style: 'quiet compact', icon: 'history' })}
     </div>
-    ${clarification(task, defect)}
+    ${clarification(state, defect)}
     ${task.messages.length ? `<div class="chat-thread">${task.messages.slice(-2).map((item) => `<div class="user-message">${h(item.text)}</div><div class="agent-message">${i('spark', 16)}<p>${h(item.answer)}</p></div>`).join('')}</div>` : ''}
     <form class="composer" data-form="message">
       <textarea name="text" rows="2" placeholder="Уточните условие работ или задайте вопрос…" aria-label="Сообщение агенту"></textarea>
@@ -139,8 +147,10 @@ function defectsView(state, defect) {
   </section>`;
 }
 
-function clarification(task, defect) {
+function clarification(state, defect) {
+  const { task } = state;
   const allDone = task.defects.every(defectReady);
+  const canCalculateDefect = task.defectWorkflow && task.defects.length > 1 && defectReady(defect);
   const onFile = defect.sourceId && task.files.find((file) => file.id === defect.sourceId);
   const source = onFile && `<button type="button" class="inline-source" data-action="source-evidence" data-id="${h(onFile.id)}">${i('file', 15)} Стр. ${h(defect.page)} акта ${i('ext', 13)}</button>`;
   return `<article class="card clarification">
@@ -154,11 +164,12 @@ function clarification(task, defect) {
     </div>
     ${defect.solution ? `<div class="solution"><span>Способ ремонта</span><strong>${h(defect.solution)}</strong></div>` : ''}
     <div class="clarification-actions">
-      ${allDone ? button('Открыть ВОР', 'stage', { id: 2, style: 'primary', icon: 'table' }) : ''}
+      ${canCalculateDefect ? button(defect.activeVersion ? 'Результат по дефекту' : 'Рассчитать дефект', 'defect-calculation', { id: defect.id, style: 'primary', icon: 'table' }) : ''}
+      ${allDone && !state.scope ? button('Открыть ВОР', 'stage', { id: 2, style: canCalculateDefect ? 'secondary' : 'primary', icon: 'table' }) : ''}
       ${!defect.confirmed && defect.qty && defect.solution && !defect.deferred ? button('Подтвердить значение', 'confirm-measure', { id: defect.id, style: 'primary', icon: 'check' }) : ''}
       ${button(defect.qty ? 'Уточнить обмер' : 'Ввести обмер', 'measure', { id: defect.id, style: defect.qty ? 'secondary' : 'primary', icon: 'edit' })}
       ${!defect.qty && !defect.deferred ? button('Нужно заключение', 'defer', { id: defect.id, style: 'quiet' }) : ''}
-      ${defect.confirmed && !allDone ? button('Следующий дефект', 'next-defect', { style: 'quiet' }) : ''}
+      ${!state.scope && defect.confirmed && !allDone ? button('К следующему уточнению', 'next-defect', { style: 'quiet' }) : ''}
     </div>
   </article>`;
 }
@@ -168,7 +179,7 @@ function tableBody(rows, cols) {
 }
 
 function worView(state) {
-  const { task } = state;
+  const task = calculationScope(state.task, state.scope);
   const ready = task.rows.length > 0 && task.rows.every(rowReady) && task.defects.every(defectReady);
   return `<section class="workspace-section">
     <div class="section-title"><div><h2>Ведомость объёмов работ</h2><p>Сверьте состав, количество и основание по каждой позиции.</p></div>
@@ -184,9 +195,9 @@ function worView(state) {
 }
 
 function rateView(state) {
-  const { task } = state;
+  const task = calculationScope(state.task, state.scope);
   const confirmed = task.rows.filter(priceReady).length;
-  const ready = task.settings.checked && confirmed === task.rows.length && !task.activeVersion;
+  const ready = task.settings.checked && task.rows.length > 0 && confirmed === task.rows.length && !task.activeVersion;
   return `<section class="workspace-section">
     <div class="section-title"><div><h2>Нормы и цены</h2><p>Подтверждено ${confirmed} из ${task.rows.length} позиций</p></div>${button('Условия расчёта', 'profile', { icon: 'settings' })}</div>
     <div class="card rate-profile"><span class="measure-icon">${i('coins', 21)}</span><div><strong>${h(task.settings.base)} · ${h(task.settings.method)}</strong><small>${h(task.settings.region)} · ${h(task.settings.period)}</small></div>
@@ -201,12 +212,25 @@ function rateView(state) {
 }
 
 export function shownVersion(state) {
-  return state.task.versions.find((item) => item.id === state.version) ??
-    state.task.versions.find((item) => item.id === state.task.activeVersion) ?? state.task.versions[0];
+  const scope = calculationScope(state.task, state.scope);
+  return scope.versions.find((item) => item.id === state.version) ??
+    scope.versions.find((item) => item.id === scope.activeVersion) ?? scope.versions[0];
+}
+
+function nextCalculationCard(task, defectId) {
+  const next = nextUncalculatedDefect(task, defectId);
+  const done = task.defects.filter((defect) => defect.activeVersion).length;
+  return `<div class="card next-calculation">
+    <span class="agent-mark">${i('check', 20)}</span>
+    <div><strong>Расчёт дефекта сохранён</strong>
+    <p>${next ? `Следующий: ${h(next.title)} · рассчитано ${done} из ${task.defects.length}` : 'Все дефекты рассчитаны. Можно сформировать общую смету.'}</p></div>
+    ${next ? button('Следующий дефект', 'next-calculation', { style: 'primary' }) :
+      button('К общей смете', 'task-calculation', { style: 'primary' })}
+  </div>`;
 }
 
 function resultView(state) {
-  const { task } = state;
+  const task = calculationScope(state.task, state.scope);
   const version = shownVersion(state);
   if (!version) return '<section class="workspace-section empty"><h2>Расчётов пока нет</h2></section>';
   const current = version.id === task.activeVersion;
@@ -216,6 +240,7 @@ function resultView(state) {
     <div class="section-title"><div><h2>Результат расчёта</h2><p>Версия ${version.number} · ${date(version.date)}</p></div>
       <label class="version-select"><span class="sr-only">Версия расчёта</span><select name="version">${task.versions.map((item) => `<option value="${h(item.id)}" ${item.id === version.id ? 'selected' : ''}>Версия ${item.number}${item.id === task.activeVersion ? ' · актуальная' : ''}</option>`).join('')}</select></label></div>
     ${!current ? `<div class="notice">${i('info')} <span>${task.activeVersion ? 'Архивная версия доступна для просмотра и экспорта.' : 'После расчёта данные изменились. Для новой проверки пересчитайте смету.'}</span></div>` : ''}
+    ${current && version.defectId && state.task.defectWorkflow ? nextCalculationCard(state.task, version.defectId) : ''}
     <div class="card result-summary"><div><span>Сумма проекта сметы</span><strong>${money(version.total)}</strong></div>
       ${pill(version.reviewed ? 'Проверено специалистом' : 'Черновик', version.reviewed ? 'success' : 'draft', version.reviewed ? 'check' : undefined)}</div>
     <div class="tab-strip" aria-label="Листы результата" role="group">${[['estimate','Проект сметы'],['dv','Дефектная ведомость'],['resources','Ресурсный расчёт']].map(([key, text]) => `<button type="button" data-action="result-tab" data-id="${key}" aria-pressed="${state.resultTab === key}">${text}</button>`).join('')}</div>
@@ -253,6 +278,7 @@ function docPreview(task, defect, file, page) {
 
 function inspector(state, defect) {
   const { task } = state;
+  const scope = calculationScope(task, state.scope);
   const result = state.stage === 4 && shownVersion(state);
   const context = result ? { ...task, ...result } : task;
   const file = (defect && context.files.find((file) => file.id === defect.sourceId)) ?? context.files[0];
@@ -263,8 +289,8 @@ function inspector(state, defect) {
     <div class="inspector-body">
       ${state.inspector === 'docs' ? `
         <h3>Готовность документов</h3>
-        <div class="doc-status"><span>Дефектная ведомость</span>${pill(task.worConfirmed ? 'Готова' : 'Черновик', task.worConfirmed ? 'success' : 'draft')}</div>
-        <div class="doc-status"><span>Проект сметы</span>${pill(result || task.activeVersion ? 'Сохранён' : 'Ожидает расчёта', result || task.activeVersion ? 'success' : 'neutral')}</div>
+        <div class="doc-status"><span>Дефектная ведомость</span>${pill(scope.worConfirmed ? 'Готова' : 'Черновик', scope.worConfirmed ? 'success' : 'draft')}</div>
+        <div class="doc-status"><span>Проект сметы</span>${pill(result || scope.activeVersion ? 'Сохранён' : 'Ожидает расчёта', result || scope.activeVersion ? 'success' : 'neutral')}</div>
         <div class="doc-status"><span>Ресурсный расчёт</span>${pill(result?.resources?.length ? 'Готов' : 'Нет данных', result?.resources?.length ? 'success' : 'neutral')}</div>
         ${button('Версии и изменения', 'history', { icon: 'history' })}
       ` : file ? `

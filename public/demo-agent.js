@@ -1,4 +1,4 @@
-import { AgentError, defectReady, priceReady, rowReady, units } from './agent.js';
+import { AgentError, calculationScope, defectReady, priceReady, rowReady, units } from './agent.js';
 import { workbook } from './workbook.js';
 
 const storageKey = 'pb-agent-ui-v1';
@@ -62,16 +62,30 @@ function find(items, id) {
   return item;
 }
 
-function invalidate(task, { wor = false, prices = false } = {}) {
+function invalidate(task, { defectIds, wor = false, prices = false, recheckProfile = false } = {}) {
+  const affected = (id) => !defectIds || defectIds.includes(id);
   if (wor) task.worConfirmed = false;
-  if (prices) for (const row of task.rows) row.priceConfirmed = false;
-  task.settings.checked = false;
+  if (prices) for (const row of task.rows.filter((item) => affected(item.defectId))) row.priceConfirmed = false;
+  if (recheckProfile) task.settings.checked = false;
   task.activeVersion = null;
+  for (const defect of task.defects.filter((item) => affected(item.id))) {
+    defect.activeVersion = null;
+    if (wor) defect.worConfirmed = false;
+  }
+}
+
+function commandScope(task, data) {
+  if (data.scopeDefectId) find(task.defects, data.scopeDefectId);
+  return calculationScope(task, data.scopeDefectId);
 }
 
 function upsertWork(task, data) {
   const defect = find(task.defects, data.defectId);
   const old = data.id ? find(task.rows, data.id) : null;
+  if (data.scopeDefectId && (defect.id !== data.scopeDefectId || (old && old.defectId !== data.scopeDefectId))) {
+    throw new AgentError('Работа относится к другому дефекту.');
+  }
+  const defectIds = old ? [old.defectId, defect.id] : [defect.id];
   const updated = {
     title: required(data.title, 'Укажите наименование работы.'),
     defectId: defect.id, unit: unit(data.unit),
@@ -80,7 +94,7 @@ function upsertWork(task, data) {
   };
   if (old) Object.assign(old, updated, { price: null, priceBasis: '', priceConfirmed: false, custom: true });
   else task.rows.push({ ...updated, id: crypto.randomUUID(), price: null, priceBasis: '', priceConfirmed: false, custom: true });
-  invalidate(task, { wor: true });
+  invalidate(task, { defectIds, wor: true, recheckProfile: !data.scopeDefectId });
   return old ? 'Изменена позиция ВОР' : 'Добавлена позиция ВОР';
 }
 
@@ -89,7 +103,7 @@ const commands = {
     const object = required(data.object, 'Укажите объект.');
     const remark = data.remark?.trim() ?? '';
     if (task.defects.length && (task.object !== object || task.remark !== remark)) {
-      invalidate(task, { wor: true, prices: true });
+      invalidate(task, { wor: true, prices: true, recheckProfile: true });
       task.needsReparse = true;
     }
     task.title = required(data.title, 'Укажите название задачи.');
@@ -128,7 +142,7 @@ const commands = {
     return 'Замечание передано на ручное уточнение';
   },
   measure(task, data) {
-    const defect = find(task.defects, data.id);
+    const defect = find(commandScope(task, data).defects, data.id);
     defect.solution = required(data.solution ?? defect.solution, 'Укажите выбранный способ ремонта.');
     defect.qty = positive(data.qty ?? defect.qty, 'Укажите объём больше нуля.');
     defect.unit = unit(data.unit ?? defect.unit);
@@ -138,42 +152,50 @@ const commands = {
       Object.assign(item, { qty: defect.qty, unit: defect.unit, basis: defect.basis, priceConfirmed: false });
       if (!item.title) item.title = defect.solution;
     }
-    invalidate(task, { wor: true });
+    invalidate(task, { defectIds: [defect.id], wor: true, recheckProfile: !data.scopeDefectId });
     return 'Подтверждён обмер · ' + defect.title;
   },
   defer(task, data) {
-    const defect = find(task.defects, data.id);
+    const defect = find(commandScope(task, data).defects, data.id);
     defect.deferred = true;
     defect.confirmed = false;
-    invalidate(task, { wor: true });
+    invalidate(task, { defectIds: [defect.id], wor: true, recheckProfile: !data.scopeDefectId });
     return 'Запрошено заключение · ' + defect.title;
   },
   work: upsertWork,
   removeWork(task, data) {
-    find(task.rows, data.id);
-    task.rows = task.rows.filter((item) => item.id !== data.id);
-    invalidate(task, { wor: true });
+    const item = find(commandScope(task, data).rows, data.id);
+    task.rows = task.rows.filter((row) => row.id !== data.id);
+    invalidate(task, { defectIds: [item.defectId], wor: true, recheckProfile: !data.scopeDefectId });
     return 'Исключена позиция ВОР';
   },
-  confirmWor(task) {
-    if (!task.defects.length || !task.defects.every(defectReady) || !task.rows.length || !task.rows.every(rowReady)) {
+  confirmWor(task, data = {}) {
+    const scope = commandScope(task, data);
+    if (task.needsReparse || !scope.defects.length || !scope.defects.every(defectReady) || !scope.rows.length || !scope.rows.every(rowReady)) {
       throw new AgentError('Завершите уточнения и проверьте все строки ВОР.');
     }
-    task.worConfirmed = true;
-    return 'Подтверждена ведомость работ';
+    if (data.scopeDefectId) scope.defects[0].worConfirmed = true;
+    else {
+      task.worConfirmed = true;
+      for (const defect of scope.defects) {
+        defect.worConfirmed = scope.rows.some((row) => row.defectId === defect.id);
+      }
+    }
+    return 'Подтверждена ведомость работ' + (data.scopeDefectId ? ' · ' + scope.defects[0].title : '');
   },
   price(task, data) {
-    if (!task.worConfirmed) throw new AgentError('Сначала подтвердите ВОР.');
+    const scope = commandScope(task, data);
+    if (task.needsReparse || !scope.worConfirmed) throw new AgentError('Сначала подтвердите ВОР.');
     if (!data.confirmed) throw new AgentError('Подтвердите цену и её основание.');
-    const item = find(task.rows, data.id);
+    const item = find(scope.rows, data.id);
     item.price = positive(data.price, 'Цена за единицу должна быть больше нуля.');
     item.priceBasis = required(data.basis, 'Укажите документ или основание цены.');
     item.priceConfirmed = true;
-    invalidate(task);
+    invalidate(task, { defectIds: [item.defectId], recheckProfile: !data.scopeDefectId });
     return 'Подтверждена цена · ' + item.title;
   },
   checkProfile(task, data) {
-    if (!task.worConfirmed) throw new AgentError('Сначала подтвердите ВОР.');
+    if (task.needsReparse || !commandScope(task, data).worConfirmed) throw new AgentError('Сначала подтвердите ВОР.');
     const profile = {
       base: required(data.base, 'Укажите расчётную базу.'),
       region: required(data.region, 'Укажите регион.'),
@@ -190,34 +212,42 @@ const commands = {
       profile.coefficientBasis = required(data.coefficientBasis, 'Укажите основание применимости коэффициента.');
       if (!data.coefficientConfirmed) throw new AgentError('Подтвердите применимость коэффициента.');
     }
-    if (['base', 'region', 'period', 'method'].some((key) => profile[key] !== task.settings[key])) {
-      invalidate(task, { prices: true });
-    } else invalidate(task);
+    const priceContextChanged = ['base', 'region', 'period', 'method'].some((key) => profile[key] !== task.settings[key]);
+    const termsChanged = Object.keys(profile).some((key) => key !== 'checked' && profile[key] !== task.settings[key]);
+    if (termsChanged) invalidate(task, { prices: priceContextChanged });
     task.settings = profile;
     return 'Проверены условия расчёта';
   },
   calculate(task, data) {
-    if (!task.worConfirmed || !task.settings.checked || !task.rows.every(priceReady) || !data.confirmed) {
+    const scope = commandScope(task, data);
+    if (task.needsReparse || !scope.worConfirmed || !scope.defects.length || !scope.defects.every(defectReady) ||
+        !task.settings.checked || !scope.rows.length || !scope.rows.every((row) => rowReady(row) && priceReady(row)) || !data.confirmed) {
       throw new AgentError('Подтвердите ВОР, цены и условия расчёта.');
     }
+    const defect = data.scopeDefectId ? scope.defects[0] : null;
     const profile = structuredClone(task.settings);
-    const rows = task.rows.map((item) => ({
+    const rows = scope.rows.map((item) => ({
       ...item, amount: Math.round(item.qty * item.price * profile.index * profile.coefficient * 100) / 100
     }));
     const total = Math.round(rows.reduce((sum, item) => sum + item.amount, 0) * 100) / 100;
     const id = 'v' + (task.versions.length + 1);
     task.versions.unshift({
       id, number: task.versions.length + 1, date: new Date().toISOString(), rows, total, profile,
-      title: task.title, object: task.object, remark: task.remark, defects: structuredClone(task.defects),
+      title: defect ? task.title + ' · ' + defect.title : task.title, object: task.object,
+      remark: defect?.quote ?? task.remark, defects: structuredClone(task.defects),
+      ...(defect && { defectId: defect.id }),
       files: structuredClone(task.files), reviewed: false, resources: []
     });
-    task.activeVersion = id;
-    return 'Сохранён расчёт · версия ' + task.versions.length;
+    if (defect) defect.activeVersion = id;
+    else task.activeVersion = id;
+    return 'Сохранён расчёт · версия ' + task.versions.length + (defect ? ' · ' + defect.title : '');
   },
   review(task, data) {
-    if (!task.activeVersion || data.id !== task.activeVersion) throw new AgentError('Для проверки откройте актуальную версию.');
-    if (!data.confirmed) throw new AgentError('Подтвердите сверку состава работ, обмеров и цен.');
     const version = find(task.versions, data.id);
+    if (task.needsReparse || version.id !== calculationScope(task, version.defectId).activeVersion) {
+      throw new AgentError('Для проверки откройте актуальную версию.');
+    }
+    if (!data.confirmed) throw new AgentError('Подтвердите сверку состава работ, обмеров и цен.');
     version.reviewed = true;
     version.reviewedAt = new Date().toISOString();
     return 'Проверено специалистом · версия ' + version.number;
@@ -235,22 +265,23 @@ const commands = {
 
 function sampleAtStage(id, checkpoint) {
   const task = sampleTask(id, new Date().toISOString());
-  if (checkpoint !== 'work' && checkpoint !== 'result') return task;
+  if (!['work', 'result', 'defect-result'].includes(checkpoint)) return task;
 
   function apply(type, data) {
     const label = commands[type](task, data);
     task.events.unshift({ label, date: task.updatedAt });
   }
-  apply('measure', { id: 'd1', basis: 'Обмер подтверждён по учебному акту, стр. 2' });
-  apply('measure', { id: 'd3', qty: 3, basis: 'Учебный обмер участка: 1,5 × 2 м' });
+  const scopeDefectId = checkpoint === 'defect-result' ? 'd1' : undefined;
+  apply('measure', { id: 'd1', scopeDefectId, basis: 'Обмер подтверждён по учебному акту, стр. 2' });
+  if (!scopeDefectId) apply('measure', { id: 'd3', qty: 3, basis: 'Учебный обмер участка: 1,5 × 2 м' });
   if (checkpoint === 'work') return task;
 
-  apply('confirmWor');
-  for (const work of task.rows) {
-    apply('price', { id: work.id, price: work.price ?? 600, basis: work.priceBasis || 'Учебный сборник · позиция ДЕМО-04', confirmed: true });
+  apply('confirmWor', { scopeDefectId });
+  for (const work of calculationScope(task, scopeDefectId).rows) {
+    apply('price', { scopeDefectId, id: work.id, price: work.price ?? 600, basis: work.priceBasis || 'Учебный сборник · позиция ДЕМО-04', confirmed: true });
   }
-  apply('checkProfile', task.settings);
-  apply('calculate', { confirmed: true });
+  apply('checkProfile', { ...task.settings, scopeDefectId });
+  apply('calculate', { scopeDefectId, confirmed: true });
   return task;
 }
 
@@ -273,7 +304,7 @@ export function createDemoAgent(storage = demoStorage()) {
   const blobs = new Map();
   const read = () => {
     const value = storage.getItem(storageKey);
-    return value ? JSON.parse(value) : [sampleTask()];
+    return (value ? JSON.parse(value) : [sampleTask()]).map((task) => ({ ...task, defectWorkflow: true }));
   };
   const write = (tasks) => storage.setItem(storageKey, JSON.stringify(tasks));
   return {
@@ -284,7 +315,7 @@ export function createDemoAgent(storage = demoStorage()) {
       const id = 'ПБ-' + String(42 + tasks.length - 1).padStart(3, '0');
       const task = input.sample ? sampleAtStage(id, input.checkpoint) : blankTask(id, input);
       write([task, ...tasks]);
-      return task;
+      return { ...task, defectWorkflow: true };
     },
     async command(task, type, data = {}, files = []) {
       const tasks = read();
@@ -300,9 +331,9 @@ export function createDemoAgent(storage = demoStorage()) {
       write(tasks);
       return current;
     },
-    async export(task, format, id) {
+    async export(task, format, id, defectId) {
       const saved = find(read(), task.id);
-      return workbook(saved, format, id && find(saved.versions, id));
+      return workbook(calculationScope(saved, defectId), format, id && find(saved.versions, id));
     },
     async openFile(file) { return blobs.get(file.id) ?? null; }
   };

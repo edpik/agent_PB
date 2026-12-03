@@ -1,4 +1,4 @@
-import { createHttpAgent, date, defectReady, latestStage, units } from './agent.js';
+import { calculationScope, createHttpAgent, date, defectReady, latestStage, nextUncalculatedDefect, units } from './agent.js';
 import { createDemoAgent } from './demo-agent.js';
 import { icon as i } from './icons.js';
 import { chosenDefect, fileExcerpt, h, journalRows, money, number, renderApp, shownVersion } from './views.js';
@@ -9,7 +9,7 @@ const announcement = document.querySelector('#announcement');
 const demo = document.documentElement.dataset.agentMode !== 'http';
 const agent = demo ? createDemoAgent() : createHttpAgent(document.documentElement.dataset.apiBase);
 const state = {
-  demo, task: null, tasks: [], page: 'task', stage: 0, defect: null, inspector: 'source',
+  demo, task: null, tasks: [], page: 'task', stage: 0, defect: null, scope: null, inspector: 'source',
   resultTab: 'estimate', previewPage: null, version: null, menu: false, query: '', filter: 'Все статусы', busy: false
 };
 let announceTimer;
@@ -62,11 +62,12 @@ dialog.addEventListener('close', () => {
   if (dialogReturn?.isConnected) dialogReturn.focus({ preventScroll: true });
 });
 
-function openTask(task, { focusMain = true } = {}) {
+function openTask(task, { focusMain = true, scope = null } = {}) {
   state.task = task;
   state.page = 'task';
-  state.stage = latestStage(task);
-  state.defect = (task.defects.find((item) => !defectReady(item)) ?? task.defects[0])?.id;
+  state.scope = scope;
+  state.stage = latestStage(task, scope);
+  state.defect = scope ?? (task.defects.find((item) => !defectReady(item)) ?? task.defects[0])?.id;
   state.inspector = 'source';
   state.resultTab = 'estimate';
   state.previewPage = null;
@@ -76,7 +77,7 @@ function openTask(task, { focusMain = true } = {}) {
   window.scrollTo(0, 0);
 }
 function changeStage(index) {
-  if (index > latestStage(state.task) && !(index === 4 && state.task.versions.length)) return;
+  if (index > latestStage(state.task, state.scope) && !(index === 4 && calculationScope(state.task, state.scope).versions.length)) return;
   state.stage = index;
   state.previewPage = null;
   state.page = 'task';
@@ -84,6 +85,10 @@ function changeStage(index) {
   window.scrollTo(0, 0);
 }
 function selectDefect(id) {
+  if (state.scope && id !== state.scope) {
+    state.scope = id;
+    state.version = null;
+  }
   state.defect = id;
   state.inspector = 'source';
   state.previewPage = null;
@@ -95,15 +100,29 @@ function nextDefect() {
   if (item) selectDefect(item.id);
   else if (state.task.defects.every(defectReady)) changeStage(2);
 }
+function openDefectCalculation(id) {
+  if (!state.task.defectWorkflow || !state.task.defects.some((defect) => defect.id === id)) return;
+  state.scope = id;
+  state.defect = id;
+  state.version = null;
+  state.inspector = 'source';
+  state.resultTab = 'estimate';
+  changeStage(latestStage(state.task, id));
+}
 function syncTask(task) {
   state.task = task;
   state.tasks = [task, ...state.tasks.filter((item) => item.id !== task.id)];
-  state.stage = Math.min(state.stage, latestStage(task));
+  if (task.needsReparse || !task.defects.some((defect) => defect.id === state.scope)) state.scope = null;
+  state.stage = Math.min(state.stage, latestStage(task, state.scope));
+}
+const scopedCommands = new Set(['measure', 'defer', 'work', 'removeWork', 'confirmWor', 'price', 'checkProfile', 'calculate']);
+function fieldsForCommand(type, data) {
+  return state.scope && scopedCommands.has(type) ? { ...data, scopeDefectId: state.scope } : data;
 }
 async function runCommand(type, values, files, goTo) {
-  const task = await agent.command(state.task, type, values, files);
+  const task = await agent.command(state.task, type, fieldsForCommand(type, values), files);
   syncTask(task);
-  if (goTo !== undefined) state.stage = Math.min(goTo, latestStage(task));
+  if (goTo !== undefined) state.stage = Math.min(goTo, latestStage(task, state.scope));
   if (dialog.open) dialog.close();
   render({ focusMain: goTo !== undefined || !document.activeElement?.dataset.action });
   return task;
@@ -164,18 +183,20 @@ function openProfile(profile) {
 function openHistory(task) {
   modal('Уточнения и версии', `
     ${task.versions.length ? '<div class="dialog-list">' + task.versions.map((item) => actionButton(
-      'Версия ' + item.number + ' · ' + date(item.date) + (item.reviewed ? ' · проверено' : ''), 'open-version', item.id, 'file'
+      'Версия ' + item.number + ' · ' + (item.defectId ? item.defects.find((defect) => defect.id === item.defectId)?.title || 'Дефект' : 'Общая смета') +
+      ' · ' + date(item.date) + (item.reviewed ? ' · проверено' : ''), 'open-version', item.id, 'file'
     )).join('') + '</div>' : '<p class="muted">Сохранённых расчётов пока нет.</p>'}
     ${task.events.length ? '<ol class="event-list">' + task.events.map((event) => `<li><time datetime="${h(event.date)}">${date(event.date)}</time>${h(event.label)}</li>`).join('') + '</ol>' : ''}
     ${task.messages.length ? '<h3>Сообщения</h3>' + task.messages.map((item) => `<p><b>Вы</b> · ${h(item.text)}</p><p><b>Агент</b> · ${h(item.answer)}</p>`).join('') : ''}`);
 }
 function exportMenu(task) {
-  const version = state.stage === 4 ? shownVersion(state) : task.versions.find((item) => item.id === task.activeVersion);
-  const enabled = version || task.rows.some((row) => row.title);
+  const scope = calculationScope(task, state.scope);
+  const version = state.stage === 4 ? shownVersion(state) : scope.versions.find((item) => item.id === scope.activeVersion);
+  const enabled = version || scope.rows.some((row) => row.title);
   modal('Экспорт документов', enabled ? `<div class="dialog-list">
     ${version ? actionButton('Скачать ДВ, ЛСР и ЛРСР · XLSX', 'download', 'all', 'download') : ''}
     ${version ? actionButton('Скачать ДВ и ЛСР · XLSX', 'download', 'dv-lsr', 'download') : ''}
-    ${actionButton(task.worConfirmed || version ? 'Скачать ДВ · XLSX' : 'Скачать черновик ДВ · XLSX', 'download', 'dv', 'download')}</div>
+    ${actionButton(scope.worConfirmed || version ? 'Скачать ДВ · XLSX' : 'Скачать черновик ДВ · XLSX', 'download', 'dv', 'download')}</div>
     ${demo ? '<p class="muted small">Учебные файлы содержат данные примера. Для действующих шаблонов используется экспорт агента.</p>' : ''}` :
     '<p>После добавления работ появится экспорт черновика ведомости.</p>');
 }
@@ -238,7 +259,8 @@ const actions = {
       <div class="demo-scenarios">
         ${[['defects', 'ruler', 'Уточнение дефектов', 'Сверьте обмер с фрагментом акта и подтвердите значение.'],
            ['work', 'table', 'Ведомость работ', 'Посмотрите состав, объёмы и основания для каждой позиции.'],
-           ['result', 'coins', 'Проект сметы', 'Откройте формулу позиции, проверьте результат и скачайте Excel.']]
+           ['result', 'coins', 'Проект сметы', 'Откройте формулу позиции, проверьте результат и скачайте Excel.'],
+           ['defect-result', 'check', 'Следующий дефект', 'Откройте расчёт штукатурки и продолжите работу с трещинами в цоколе.']]
           .map(([id, icon, title, detail]) => `<button type="button" class="demo-choice" data-action="sample" data-id="${id}">
             <span class="demo-choice-icon">${i(icon, 21)}</span><span><strong>${title}</strong><small>${detail}</small></span>
           </button>`).join('')}
@@ -247,13 +269,29 @@ const actions = {
   async sample(checkpoint) {
     const task = await agent.create({ sample: true, checkpoint });
     if (dialog.open) dialog.close();
-    openTask(task);
+    openTask(task, { scope: checkpoint === 'defect-result' ? task.defects[0].id : null });
     notify('Учебный пример открыт');
   },
   async 'open-task'(id) { openTask(await agent.get(id)); },
   stage(id) { changeStage(Number(id)); },
   defect(id) { selectDefect(id); },
   'next-defect': nextDefect,
+  'defect-calculation': openDefectCalculation,
+  'next-calculation'() {
+    const next = nextUncalculatedDefect(state.task, state.scope);
+    if (next) openDefectCalculation(next.id);
+  },
+  'task-defects'() {
+    state.scope = null;
+    state.version = null;
+    state.inspector = 'source';
+    changeStage(1);
+  },
+  'task-calculation'() {
+    state.scope = null;
+    state.version = null;
+    changeStage(latestStage(state.task));
+  },
   inspector(id) { state.inspector = id; render(); },
   'preview-page'(id) { state.previewPage = Number(id); render(); },
   'result-tab'(id) { state.resultTab = id; render(); },
@@ -294,7 +332,10 @@ const actions = {
     fields.qty.focus();
   },
   async defer(id) { await runCommand('defer', { id }); notify('Дефект оставлен на уточнение'); },
-  work(id) { openWork(state.task, getRecord(state.task.rows, id)); },
+  work(id) {
+    const task = calculationScope(state.task, state.scope);
+    openWork(task, getRecord(task.rows, id));
+  },
   'remove-work'(id) {
     const item = getRecord(state.task.rows, id);
     form('Исключить позицию?', 'removeWork', `<p>${h(item.title)}</p><p class="muted">После исключения подтвердите ведомость заново.</p>`, 'Исключить позицию', id);
@@ -313,7 +354,11 @@ const actions = {
   basis(id) { const version = shownVersion(state); showBasis(version, getRecord(version.rows, id)); },
   history() { openHistory(state.task); },
   'open-version'(id) {
+    const version = getRecord(state.task.versions, id);
+    state.scope = version.defectId ?? null;
+    state.defect = state.scope ?? state.defect;
     state.version = id;
+    state.resultTab = 'estimate';
     dialog.close();
     changeStage(4);
   },
@@ -325,8 +370,9 @@ const actions = {
   attach() { changeStage(0); root.querySelector('[name="files"]')?.focus(); },
   'export-menu'() { exportMenu(state.task); },
   async download(format) {
-    const version = state.stage === 4 ? shownVersion(state) : state.task.versions.find((item) => item.id === state.task.activeVersion);
-    const blob = await agent.export(state.task, format, version?.id);
+    const scope = calculationScope(state.task, state.scope);
+    const version = state.stage === 4 ? shownVersion(state) : scope.versions.find((item) => item.id === scope.activeVersion);
+    const blob = await agent.export(state.task, format, version?.id, state.scope);
     download(blob, state.task.id + (version ? '-v' + version.number : '') + '-' + format + '.xlsx');
     dialog.close();
     notify('Файл подготовлен');
@@ -413,11 +459,11 @@ document.addEventListener('submit', async (event) => {
     } else {
       delete data.length;
       delete data.width;
-      const task = await agent.command(state.task, type, data);
+      const task = await agent.command(state.task, type, fieldsForCommand(type, data));
       syncTask(task);
       if (type === 'calculate') {
-        state.version = task.activeVersion;
-        state.stage = latestStage(task);
+        state.version = calculationScope(task, state.scope).activeVersion;
+        state.stage = latestStage(task, state.scope);
         state.resultTab = 'estimate';
       }
       dialog.close();
@@ -432,7 +478,9 @@ document.addEventListener('submit', async (event) => {
     if (submitter) submitter.disabled = false;
     if (completed) {
       render({ focusMain: type !== 'message' });
-      if (type === 'message') root.querySelector('[name="text"]')?.focus({ preventScroll: true });
+      if (type === 'calculate' && state.scope) {
+        root.querySelector('[data-action="next-calculation"], [data-action="task-calculation"]')?.focus();
+      } else if (type === 'message') root.querySelector('[name="text"]')?.focus({ preventScroll: true });
     }
   }
 });

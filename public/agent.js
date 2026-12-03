@@ -6,12 +6,35 @@ export const date = (value) => new Date(value).toLocaleDateString('ru-RU');
 export const rowReady = (row) => row.qty > 0 && units.includes(row.unit) && row.basis.trim();
 export const defectReady = (defect) => defect.confirmed && !defect.deferred;
 export const priceReady = (row) => row.price > 0 && row.priceBasis.trim() && row.priceConfirmed;
-export const latestStage = (task) => {
-  if (task.needsReparse || !task.defects.length) return 0;
-  if (!task.defects.every(defectReady)) return 1;
-  if (!task.worConfirmed) return 2;
-  return task.activeVersion ? 4 : 3;
-};
+export function calculationScope(task, defectId) {
+  const versions = task.versions.filter((version) => (version.defectId ?? null) === (defectId ?? null));
+  if (!defectId) {
+    const individualWorComplete = task.defectWorkflow && task.defects.length > 0 &&
+      task.defects.every((defect) => defect.worConfirmed);
+    return { ...task, versions, worConfirmed: task.worConfirmed || individualWorComplete };
+  }
+  const defects = task.defects.filter((defect) => defect.id === defectId);
+  return {
+    ...task, defects, versions, rows: task.rows.filter((row) => row.defectId === defectId),
+    worConfirmed: task.worConfirmed || Boolean(defects[0]?.worConfirmed),
+    activeVersion: defects[0]?.activeVersion ?? null
+  };
+}
+
+export function latestStage(task, defectId) {
+  const scope = calculationScope(task, defectId);
+  if (task.needsReparse || !scope.defects.length) return 0;
+  if (!scope.defects.every(defectReady)) return 1;
+  if (!scope.worConfirmed) return 2;
+  return scope.activeVersion ? 4 : 3;
+}
+
+export function nextUncalculatedDefect(task, defectId) {
+  const index = task.defects.findIndex((defect) => defect.id === defectId);
+  if (index < 0 || task.needsReparse) return undefined;
+  const remaining = task.defects.slice(index + 1).concat(task.defects.slice(0, index));
+  return remaining.find((defect) => !defect.activeVersion);
+}
 
 export class AgentError extends Error {
   constructor(message, status = 400) {
@@ -52,9 +75,10 @@ export function createHttpAgent(base) {
         method: 'POST', body, revision: task.revision
       }).then((r) => r.json());
     },
-    export(task, format, version) {
+    export(task, format, version, defectId) {
       const query = new URLSearchParams({ format });
       if (version) query.set('version', version);
+      else if (defectId) query.set('defectId', defectId);
       return request('/tasks/' + encodeURIComponent(task.id) + '/export?' + query).then((r) => r.blob());
     }
   };

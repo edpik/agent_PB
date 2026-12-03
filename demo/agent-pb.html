@@ -448,6 +448,19 @@ dialog::backdrop { background: #17201970; }
   .crumbs .breadcrumb, .crumbs .breadcrumb + svg { display: none; }
   .top-actions .button { padding-inline: 8px; gap: 5px; }
 }
+
+.scope-line {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  gap: 5px 12px; margin-top: 12px; color: var(--muted); font-size: .875rem;
+}
+.scope-line > span { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.scope-line + .stepper { margin-top: 3px; }
+.next-calculation {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 10px 12px;
+  padding: 12px 14px; margin-bottom: 12px; background: var(--green-tint);
+}
+.next-calculation > div { flex: 1 1 165px; }
+.next-calculation p { font-size: .85rem; color: var(--muted); }
 </style>
   <script type="module">
 // public/agent.js
@@ -459,12 +472,35 @@ var date = (value) => new Date(value).toLocaleDateString("ru-RU");
 var rowReady = (row2) => row2.qty > 0 && units.includes(row2.unit) && row2.basis.trim();
 var defectReady = (defect) => defect.confirmed && !defect.deferred;
 var priceReady = (row2) => row2.price > 0 && row2.priceBasis.trim() && row2.priceConfirmed;
-var latestStage = (task) => {
-  if (task.needsReparse || !task.defects.length) return 0;
-  if (!task.defects.every(defectReady)) return 1;
-  if (!task.worConfirmed) return 2;
-  return task.activeVersion ? 4 : 3;
-};
+function calculationScope(task, defectId) {
+  const versions = task.versions.filter((version) => (version.defectId ?? null) === (defectId ?? null));
+  if (!defectId) {
+    const individualWorComplete = task.defectWorkflow && task.defects.length > 0 && task.defects.every((defect) => defect.worConfirmed);
+    return { ...task, versions, worConfirmed: task.worConfirmed || individualWorComplete };
+  }
+  const defects = task.defects.filter((defect) => defect.id === defectId);
+  return {
+    ...task,
+    defects,
+    versions,
+    rows: task.rows.filter((row2) => row2.defectId === defectId),
+    worConfirmed: task.worConfirmed || Boolean(defects[0]?.worConfirmed),
+    activeVersion: defects[0]?.activeVersion ?? null
+  };
+}
+function latestStage(task, defectId) {
+  const scope = calculationScope(task, defectId);
+  if (task.needsReparse || !scope.defects.length) return 0;
+  if (!scope.defects.every(defectReady)) return 1;
+  if (!scope.worConfirmed) return 2;
+  return scope.activeVersion ? 4 : 3;
+}
+function nextUncalculatedDefect(task, defectId) {
+  const index = task.defects.findIndex((defect) => defect.id === defectId);
+  if (index < 0 || task.needsReparse) return void 0;
+  const remaining = task.defects.slice(index + 1).concat(task.defects.slice(0, index));
+  return remaining.find((defect) => !defect.activeVersion);
+}
 var AgentError = class extends Error {
   constructor(message, status = 400) {
     super(message);
@@ -504,9 +540,10 @@ function createHttpAgent(base) {
         revision: task.revision
       }).then((r) => r.json());
     },
-    export(task, format, version) {
+    export(task, format, version, defectId) {
       const query = new URLSearchParams({ format });
       if (version) query.set("version", version);
+      else if (defectId) query.set("defectId", defectId);
       return request("/tasks/" + encodeURIComponent(task.id) + "/export?" + query).then((r) => r.blob());
     }
   };
@@ -701,15 +738,28 @@ function find(items, id) {
   if (!item) throw new AgentError("\u0417\u0430\u043F\u0438\u0441\u044C \u043D\u0435 \u043D\u0430\u0439\u0434\u0435\u043D\u0430.", 404);
   return item;
 }
-function invalidate(task, { wor = false, prices = false } = {}) {
+function invalidate(task, { defectIds, wor = false, prices = false, recheckProfile = false } = {}) {
+  const affected = (id) => !defectIds || defectIds.includes(id);
   if (wor) task.worConfirmed = false;
-  if (prices) for (const row2 of task.rows) row2.priceConfirmed = false;
-  task.settings.checked = false;
+  if (prices) for (const row2 of task.rows.filter((item) => affected(item.defectId))) row2.priceConfirmed = false;
+  if (recheckProfile) task.settings.checked = false;
   task.activeVersion = null;
+  for (const defect of task.defects.filter((item) => affected(item.id))) {
+    defect.activeVersion = null;
+    if (wor) defect.worConfirmed = false;
+  }
+}
+function commandScope(task, data) {
+  if (data.scopeDefectId) find(task.defects, data.scopeDefectId);
+  return calculationScope(task, data.scopeDefectId);
 }
 function upsertWork(task, data) {
   const defect = find(task.defects, data.defectId);
   const old = data.id ? find(task.rows, data.id) : null;
+  if (data.scopeDefectId && (defect.id !== data.scopeDefectId || old && old.defectId !== data.scopeDefectId)) {
+    throw new AgentError("\u0420\u0430\u0431\u043E\u0442\u0430 \u043E\u0442\u043D\u043E\u0441\u0438\u0442\u0441\u044F \u043A \u0434\u0440\u0443\u0433\u043E\u043C\u0443 \u0434\u0435\u0444\u0435\u043A\u0442\u0443.");
+  }
+  const defectIds = old ? [old.defectId, defect.id] : [defect.id];
   const updated = {
     title: required(data.title, "\u0423\u043A\u0430\u0436\u0438\u0442\u0435 \u043D\u0430\u0438\u043C\u0435\u043D\u043E\u0432\u0430\u043D\u0438\u0435 \u0440\u0430\u0431\u043E\u0442\u044B."),
     defectId: defect.id,
@@ -719,7 +769,7 @@ function upsertWork(task, data) {
   };
   if (old) Object.assign(old, updated, { price: null, priceBasis: "", priceConfirmed: false, custom: true });
   else task.rows.push({ ...updated, id: crypto.randomUUID(), price: null, priceBasis: "", priceConfirmed: false, custom: true });
-  invalidate(task, { wor: true });
+  invalidate(task, { defectIds, wor: true, recheckProfile: !data.scopeDefectId });
   return old ? "\u0418\u0437\u043C\u0435\u043D\u0435\u043D\u0430 \u043F\u043E\u0437\u0438\u0446\u0438\u044F \u0412\u041E\u0420" : "\u0414\u043E\u0431\u0430\u0432\u043B\u0435\u043D\u0430 \u043F\u043E\u0437\u0438\u0446\u0438\u044F \u0412\u041E\u0420";
 }
 var commands = {
@@ -727,7 +777,7 @@ var commands = {
     const object2 = required(data.object, "\u0423\u043A\u0430\u0436\u0438\u0442\u0435 \u043E\u0431\u044A\u0435\u043A\u0442.");
     const remark2 = data.remark?.trim() ?? "";
     if (task.defects.length && (task.object !== object2 || task.remark !== remark2)) {
-      invalidate(task, { wor: true, prices: true });
+      invalidate(task, { wor: true, prices: true, recheckProfile: true });
       task.needsReparse = true;
     }
     task.title = required(data.title, "\u0423\u043A\u0430\u0436\u0438\u0442\u0435 \u043D\u0430\u0437\u0432\u0430\u043D\u0438\u0435 \u0437\u0430\u0434\u0430\u0447\u0438.");
@@ -776,7 +826,7 @@ var commands = {
     return "\u0417\u0430\u043C\u0435\u0447\u0430\u043D\u0438\u0435 \u043F\u0435\u0440\u0435\u0434\u0430\u043D\u043E \u043D\u0430 \u0440\u0443\u0447\u043D\u043E\u0435 \u0443\u0442\u043E\u0447\u043D\u0435\u043D\u0438\u0435";
   },
   measure(task, data) {
-    const defect = find(task.defects, data.id);
+    const defect = find(commandScope(task, data).defects, data.id);
     defect.solution = required(data.solution ?? defect.solution, "\u0423\u043A\u0430\u0436\u0438\u0442\u0435 \u0432\u044B\u0431\u0440\u0430\u043D\u043D\u044B\u0439 \u0441\u043F\u043E\u0441\u043E\u0431 \u0440\u0435\u043C\u043E\u043D\u0442\u0430.");
     defect.qty = positive(data.qty ?? defect.qty, "\u0423\u043A\u0430\u0436\u0438\u0442\u0435 \u043E\u0431\u044A\u0451\u043C \u0431\u043E\u043B\u044C\u0448\u0435 \u043D\u0443\u043B\u044F.");
     defect.unit = unit(data.unit ?? defect.unit);
@@ -786,42 +836,50 @@ var commands = {
       Object.assign(item, { qty: defect.qty, unit: defect.unit, basis: defect.basis, priceConfirmed: false });
       if (!item.title) item.title = defect.solution;
     }
-    invalidate(task, { wor: true });
+    invalidate(task, { defectIds: [defect.id], wor: true, recheckProfile: !data.scopeDefectId });
     return "\u041F\u043E\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0451\u043D \u043E\u0431\u043C\u0435\u0440 \xB7 " + defect.title;
   },
   defer(task, data) {
-    const defect = find(task.defects, data.id);
+    const defect = find(commandScope(task, data).defects, data.id);
     defect.deferred = true;
     defect.confirmed = false;
-    invalidate(task, { wor: true });
+    invalidate(task, { defectIds: [defect.id], wor: true, recheckProfile: !data.scopeDefectId });
     return "\u0417\u0430\u043F\u0440\u043E\u0448\u0435\u043D\u043E \u0437\u0430\u043A\u043B\u044E\u0447\u0435\u043D\u0438\u0435 \xB7 " + defect.title;
   },
   work: upsertWork,
   removeWork(task, data) {
-    find(task.rows, data.id);
-    task.rows = task.rows.filter((item) => item.id !== data.id);
-    invalidate(task, { wor: true });
+    const item = find(commandScope(task, data).rows, data.id);
+    task.rows = task.rows.filter((row2) => row2.id !== data.id);
+    invalidate(task, { defectIds: [item.defectId], wor: true, recheckProfile: !data.scopeDefectId });
     return "\u0418\u0441\u043A\u043B\u044E\u0447\u0435\u043D\u0430 \u043F\u043E\u0437\u0438\u0446\u0438\u044F \u0412\u041E\u0420";
   },
-  confirmWor(task) {
-    if (!task.defects.length || !task.defects.every(defectReady) || !task.rows.length || !task.rows.every(rowReady)) {
+  confirmWor(task, data = {}) {
+    const scope = commandScope(task, data);
+    if (task.needsReparse || !scope.defects.length || !scope.defects.every(defectReady) || !scope.rows.length || !scope.rows.every(rowReady)) {
       throw new AgentError("\u0417\u0430\u0432\u0435\u0440\u0448\u0438\u0442\u0435 \u0443\u0442\u043E\u0447\u043D\u0435\u043D\u0438\u044F \u0438 \u043F\u0440\u043E\u0432\u0435\u0440\u044C\u0442\u0435 \u0432\u0441\u0435 \u0441\u0442\u0440\u043E\u043A\u0438 \u0412\u041E\u0420.");
     }
-    task.worConfirmed = true;
-    return "\u041F\u043E\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0435\u043D\u0430 \u0432\u0435\u0434\u043E\u043C\u043E\u0441\u0442\u044C \u0440\u0430\u0431\u043E\u0442";
+    if (data.scopeDefectId) scope.defects[0].worConfirmed = true;
+    else {
+      task.worConfirmed = true;
+      for (const defect of scope.defects) {
+        defect.worConfirmed = scope.rows.some((row2) => row2.defectId === defect.id);
+      }
+    }
+    return "\u041F\u043E\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0435\u043D\u0430 \u0432\u0435\u0434\u043E\u043C\u043E\u0441\u0442\u044C \u0440\u0430\u0431\u043E\u0442" + (data.scopeDefectId ? " \xB7 " + scope.defects[0].title : "");
   },
   price(task, data) {
-    if (!task.worConfirmed) throw new AgentError("\u0421\u043D\u0430\u0447\u0430\u043B\u0430 \u043F\u043E\u0434\u0442\u0432\u0435\u0440\u0434\u0438\u0442\u0435 \u0412\u041E\u0420.");
+    const scope = commandScope(task, data);
+    if (task.needsReparse || !scope.worConfirmed) throw new AgentError("\u0421\u043D\u0430\u0447\u0430\u043B\u0430 \u043F\u043E\u0434\u0442\u0432\u0435\u0440\u0434\u0438\u0442\u0435 \u0412\u041E\u0420.");
     if (!data.confirmed) throw new AgentError("\u041F\u043E\u0434\u0442\u0432\u0435\u0440\u0434\u0438\u0442\u0435 \u0446\u0435\u043D\u0443 \u0438 \u0435\u0451 \u043E\u0441\u043D\u043E\u0432\u0430\u043D\u0438\u0435.");
-    const item = find(task.rows, data.id);
+    const item = find(scope.rows, data.id);
     item.price = positive(data.price, "\u0426\u0435\u043D\u0430 \u0437\u0430 \u0435\u0434\u0438\u043D\u0438\u0446\u0443 \u0434\u043E\u043B\u0436\u043D\u0430 \u0431\u044B\u0442\u044C \u0431\u043E\u043B\u044C\u0448\u0435 \u043D\u0443\u043B\u044F.");
     item.priceBasis = required(data.basis, "\u0423\u043A\u0430\u0436\u0438\u0442\u0435 \u0434\u043E\u043A\u0443\u043C\u0435\u043D\u0442 \u0438\u043B\u0438 \u043E\u0441\u043D\u043E\u0432\u0430\u043D\u0438\u0435 \u0446\u0435\u043D\u044B.");
     item.priceConfirmed = true;
-    invalidate(task);
+    invalidate(task, { defectIds: [item.defectId], recheckProfile: !data.scopeDefectId });
     return "\u041F\u043E\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0435\u043D\u0430 \u0446\u0435\u043D\u0430 \xB7 " + item.title;
   },
   checkProfile(task, data) {
-    if (!task.worConfirmed) throw new AgentError("\u0421\u043D\u0430\u0447\u0430\u043B\u0430 \u043F\u043E\u0434\u0442\u0432\u0435\u0440\u0434\u0438\u0442\u0435 \u0412\u041E\u0420.");
+    if (task.needsReparse || !commandScope(task, data).worConfirmed) throw new AgentError("\u0421\u043D\u0430\u0447\u0430\u043B\u0430 \u043F\u043E\u0434\u0442\u0432\u0435\u0440\u0434\u0438\u0442\u0435 \u0412\u041E\u0420.");
     const profile = {
       base: required(data.base, "\u0423\u043A\u0430\u0436\u0438\u0442\u0435 \u0440\u0430\u0441\u0447\u0451\u0442\u043D\u0443\u044E \u0431\u0430\u0437\u0443."),
       region: required(data.region, "\u0423\u043A\u0430\u0436\u0438\u0442\u0435 \u0440\u0435\u0433\u0438\u043E\u043D."),
@@ -841,18 +899,20 @@ var commands = {
       profile.coefficientBasis = required(data.coefficientBasis, "\u0423\u043A\u0430\u0436\u0438\u0442\u0435 \u043E\u0441\u043D\u043E\u0432\u0430\u043D\u0438\u0435 \u043F\u0440\u0438\u043C\u0435\u043D\u0438\u043C\u043E\u0441\u0442\u0438 \u043A\u043E\u044D\u0444\u0444\u0438\u0446\u0438\u0435\u043D\u0442\u0430.");
       if (!data.coefficientConfirmed) throw new AgentError("\u041F\u043E\u0434\u0442\u0432\u0435\u0440\u0434\u0438\u0442\u0435 \u043F\u0440\u0438\u043C\u0435\u043D\u0438\u043C\u043E\u0441\u0442\u044C \u043A\u043E\u044D\u0444\u0444\u0438\u0446\u0438\u0435\u043D\u0442\u0430.");
     }
-    if (["base", "region", "period", "method"].some((key) => profile[key] !== task.settings[key])) {
-      invalidate(task, { prices: true });
-    } else invalidate(task);
+    const priceContextChanged = ["base", "region", "period", "method"].some((key) => profile[key] !== task.settings[key]);
+    const termsChanged = Object.keys(profile).some((key) => key !== "checked" && profile[key] !== task.settings[key]);
+    if (termsChanged) invalidate(task, { prices: priceContextChanged });
     task.settings = profile;
     return "\u041F\u0440\u043E\u0432\u0435\u0440\u0435\u043D\u044B \u0443\u0441\u043B\u043E\u0432\u0438\u044F \u0440\u0430\u0441\u0447\u0451\u0442\u0430";
   },
   calculate(task, data) {
-    if (!task.worConfirmed || !task.settings.checked || !task.rows.every(priceReady) || !data.confirmed) {
+    const scope = commandScope(task, data);
+    if (task.needsReparse || !scope.worConfirmed || !scope.defects.length || !scope.defects.every(defectReady) || !task.settings.checked || !scope.rows.length || !scope.rows.every((row2) => rowReady(row2) && priceReady(row2)) || !data.confirmed) {
       throw new AgentError("\u041F\u043E\u0434\u0442\u0432\u0435\u0440\u0434\u0438\u0442\u0435 \u0412\u041E\u0420, \u0446\u0435\u043D\u044B \u0438 \u0443\u0441\u043B\u043E\u0432\u0438\u044F \u0440\u0430\u0441\u0447\u0451\u0442\u0430.");
     }
+    const defect = data.scopeDefectId ? scope.defects[0] : null;
     const profile = structuredClone(task.settings);
-    const rows = task.rows.map((item) => ({
+    const rows = scope.rows.map((item) => ({
       ...item,
       amount: Math.round(item.qty * item.price * profile.index * profile.coefficient * 100) / 100
     }));
@@ -865,21 +925,25 @@ var commands = {
       rows,
       total,
       profile,
-      title: task.title,
+      title: defect ? task.title + " \xB7 " + defect.title : task.title,
       object: task.object,
-      remark: task.remark,
+      remark: defect?.quote ?? task.remark,
       defects: structuredClone(task.defects),
+      ...defect && { defectId: defect.id },
       files: structuredClone(task.files),
       reviewed: false,
       resources: []
     });
-    task.activeVersion = id;
-    return "\u0421\u043E\u0445\u0440\u0430\u043D\u0451\u043D \u0440\u0430\u0441\u0447\u0451\u0442 \xB7 \u0432\u0435\u0440\u0441\u0438\u044F " + task.versions.length;
+    if (defect) defect.activeVersion = id;
+    else task.activeVersion = id;
+    return "\u0421\u043E\u0445\u0440\u0430\u043D\u0451\u043D \u0440\u0430\u0441\u0447\u0451\u0442 \xB7 \u0432\u0435\u0440\u0441\u0438\u044F " + task.versions.length + (defect ? " \xB7 " + defect.title : "");
   },
   review(task, data) {
-    if (!task.activeVersion || data.id !== task.activeVersion) throw new AgentError("\u0414\u043B\u044F \u043F\u0440\u043E\u0432\u0435\u0440\u043A\u0438 \u043E\u0442\u043A\u0440\u043E\u0439\u0442\u0435 \u0430\u043A\u0442\u0443\u0430\u043B\u044C\u043D\u0443\u044E \u0432\u0435\u0440\u0441\u0438\u044E.");
-    if (!data.confirmed) throw new AgentError("\u041F\u043E\u0434\u0442\u0432\u0435\u0440\u0434\u0438\u0442\u0435 \u0441\u0432\u0435\u0440\u043A\u0443 \u0441\u043E\u0441\u0442\u0430\u0432\u0430 \u0440\u0430\u0431\u043E\u0442, \u043E\u0431\u043C\u0435\u0440\u043E\u0432 \u0438 \u0446\u0435\u043D.");
     const version = find(task.versions, data.id);
+    if (task.needsReparse || version.id !== calculationScope(task, version.defectId).activeVersion) {
+      throw new AgentError("\u0414\u043B\u044F \u043F\u0440\u043E\u0432\u0435\u0440\u043A\u0438 \u043E\u0442\u043A\u0440\u043E\u0439\u0442\u0435 \u0430\u043A\u0442\u0443\u0430\u043B\u044C\u043D\u0443\u044E \u0432\u0435\u0440\u0441\u0438\u044E.");
+    }
+    if (!data.confirmed) throw new AgentError("\u041F\u043E\u0434\u0442\u0432\u0435\u0440\u0434\u0438\u0442\u0435 \u0441\u0432\u0435\u0440\u043A\u0443 \u0441\u043E\u0441\u0442\u0430\u0432\u0430 \u0440\u0430\u0431\u043E\u0442, \u043E\u0431\u043C\u0435\u0440\u043E\u0432 \u0438 \u0446\u0435\u043D.");
     version.reviewed = true;
     version.reviewedAt = (/* @__PURE__ */ new Date()).toISOString();
     return "\u041F\u0440\u043E\u0432\u0435\u0440\u0435\u043D\u043E \u0441\u043F\u0435\u0446\u0438\u0430\u043B\u0438\u0441\u0442\u043E\u043C \xB7 \u0432\u0435\u0440\u0441\u0438\u044F " + version.number;
@@ -894,20 +958,21 @@ var commands = {
 };
 function sampleAtStage(id, checkpoint) {
   const task = sampleTask(id, (/* @__PURE__ */ new Date()).toISOString());
-  if (checkpoint !== "work" && checkpoint !== "result") return task;
+  if (!["work", "result", "defect-result"].includes(checkpoint)) return task;
   function apply(type, data) {
     const label2 = commands[type](task, data);
     task.events.unshift({ label: label2, date: task.updatedAt });
   }
-  apply("measure", { id: "d1", basis: "\u041E\u0431\u043C\u0435\u0440 \u043F\u043E\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0451\u043D \u043F\u043E \u0443\u0447\u0435\u0431\u043D\u043E\u043C\u0443 \u0430\u043A\u0442\u0443, \u0441\u0442\u0440. 2" });
-  apply("measure", { id: "d3", qty: 3, basis: "\u0423\u0447\u0435\u0431\u043D\u044B\u0439 \u043E\u0431\u043C\u0435\u0440 \u0443\u0447\u0430\u0441\u0442\u043A\u0430: 1,5 \xD7 2 \u043C" });
+  const scopeDefectId = checkpoint === "defect-result" ? "d1" : void 0;
+  apply("measure", { id: "d1", scopeDefectId, basis: "\u041E\u0431\u043C\u0435\u0440 \u043F\u043E\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0451\u043D \u043F\u043E \u0443\u0447\u0435\u0431\u043D\u043E\u043C\u0443 \u0430\u043A\u0442\u0443, \u0441\u0442\u0440. 2" });
+  if (!scopeDefectId) apply("measure", { id: "d3", qty: 3, basis: "\u0423\u0447\u0435\u0431\u043D\u044B\u0439 \u043E\u0431\u043C\u0435\u0440 \u0443\u0447\u0430\u0441\u0442\u043A\u0430: 1,5 \xD7 2 \u043C" });
   if (checkpoint === "work") return task;
-  apply("confirmWor");
-  for (const work of task.rows) {
-    apply("price", { id: work.id, price: work.price ?? 600, basis: work.priceBasis || "\u0423\u0447\u0435\u0431\u043D\u044B\u0439 \u0441\u0431\u043E\u0440\u043D\u0438\u043A \xB7 \u043F\u043E\u0437\u0438\u0446\u0438\u044F \u0414\u0415\u041C\u041E-04", confirmed: true });
+  apply("confirmWor", { scopeDefectId });
+  for (const work of calculationScope(task, scopeDefectId).rows) {
+    apply("price", { scopeDefectId, id: work.id, price: work.price ?? 600, basis: work.priceBasis || "\u0423\u0447\u0435\u0431\u043D\u044B\u0439 \u0441\u0431\u043E\u0440\u043D\u0438\u043A \xB7 \u043F\u043E\u0437\u0438\u0446\u0438\u044F \u0414\u0415\u041C\u041E-04", confirmed: true });
   }
-  apply("checkProfile", task.settings);
-  apply("calculate", { confirmed: true });
+  apply("checkProfile", { ...task.settings, scopeDefectId });
+  apply("calculate", { scopeDefectId, confirmed: true });
   return task;
 }
 function demoStorage() {
@@ -928,7 +993,7 @@ function createDemoAgent(storage = demoStorage()) {
   const blobs = /* @__PURE__ */ new Map();
   const read = () => {
     const value = storage.getItem(storageKey);
-    return value ? JSON.parse(value) : [sampleTask()];
+    return (value ? JSON.parse(value) : [sampleTask()]).map((task) => ({ ...task, defectWorkflow: true }));
   };
   const write = (tasks) => storage.setItem(storageKey, JSON.stringify(tasks));
   return {
@@ -943,7 +1008,7 @@ function createDemoAgent(storage = demoStorage()) {
       const id = "\u041F\u0411-" + String(42 + tasks.length - 1).padStart(3, "0");
       const task = input2.sample ? sampleAtStage(id, input2.checkpoint) : blankTask(id, input2);
       write([task, ...tasks]);
-      return task;
+      return { ...task, defectWorkflow: true };
     },
     async command(task, type, data = {}, files = []) {
       const tasks = read();
@@ -959,9 +1024,9 @@ function createDemoAgent(storage = demoStorage()) {
       write(tasks);
       return current;
     },
-    async export(task, format, id) {
+    async export(task, format, id, defectId) {
       const saved = find(read(), task.id);
-      return workbook(saved, format, id && find(saved.versions, id));
+      return workbook(calculationScope(saved, defectId), format, id && find(saved.versions, id));
     },
     async openFile(file) {
       return blobs.get(file.id) ?? null;
@@ -1065,19 +1130,22 @@ function topbar(state2) {
 }
 function taskHeader(state2) {
   const { task, stage } = state2;
-  const max = latestStage(task);
-  const versions = task.versions;
-  const active = versions.find((item) => item.id === task.activeVersion);
+  const max = latestStage(task, state2.scope);
+  const scope = calculationScope(task, state2.scope);
+  const active = scope.versions.find((item) => item.id === scope.activeVersion);
+  const defect = state2.scope && (scope.defects[0] ?? chosenDefect(state2));
   return `<header class="task-header">
     <div class="title-line"><h1 id="page-title">${h(task.title)}</h1>${pill(active?.reviewed ? "\u041F\u0440\u043E\u0432\u0435\u0440\u0435\u043D\u043E" : "\u0427\u0435\u0440\u043D\u043E\u0432\u0438\u043A", active?.reviewed ? "success" : "draft")}</div>
     <div class="task-meta">${icon("building", 17)} <span>${h(task.object || "\u041E\u0431\u044A\u0435\u043A\u0442 \u043D\u0435 \u0443\u043A\u0430\u0437\u0430\u043D")}</span>
       ${task.settings.region ? `<span class="meta-dot"></span><span>${h(task.settings.region)}</span>` : ""}
     </div>
+    ${defect && stage > 0 ? `<div class="scope-line"><span>${icon("target", 17)} <strong>\u0414\u0435\u0444\u0435\u043A\u0442:</strong> ${h(defect.title)}</span>
+      ${button("\u041A \u0441\u043F\u0438\u0441\u043A\u0443 \u0434\u0435\u0444\u0435\u043A\u0442\u043E\u0432", "task-defects", { style: "quiet compact" })}</div>` : ""}
     <nav class="stepper" aria-label="\u042D\u0442\u0430\u043F\u044B \u0437\u0430\u0434\u0430\u0447\u0438">
       ${stages.map((label2, index) => {
     const current = index === stage;
     const done = index < max;
-    return `<button type="button" class="step${current ? " current" : ""}${done ? " done" : ""}" data-action="stage" data-id="${index}" ${current ? 'aria-current="step"' : ""} ${index > max && !(index === 4 && versions.length) ? "disabled" : ""}>
+    return `<button type="button" class="step${current ? " current" : ""}${done ? " done" : ""}" data-action="stage" data-id="${index}" ${current ? 'aria-current="step"' : ""} ${index > max && !(index === 4 && scope.versions.length) ? "disabled" : ""}>
           <span class="step-index">${done && !current ? icon("check", 14) : index + 1}</span><span>${label2}</span>
         </button>`;
   }).join("")}
@@ -1104,13 +1172,19 @@ function sourceForm(task, demo2) {
     ${task.files.length ? `<div class="card attached"><h3>\u0414\u043E\u043A\u0443\u043C\u0435\u043D\u0442\u044B \u0437\u0430\u0434\u0430\u0447\u0438</h3>${task.files.map((file) => `<div class="list-line"><span>${icon("file")} ${h(file.name)}</span><div>${button("\u0424\u0440\u0430\u0433\u043C\u0435\u043D\u0442", "fragment", { id: file.id, style: "compact" })}${button("\u041E\u0442\u043A\u0440\u044B\u0442\u044C", "open-file", { id: file.id, style: "compact", icon: "ext" })}</div></div>`).join("")}</div>` : ""}
   </section>`;
 }
-var defectStatus = (defect) => defect.deferred ? ["\u041D\u0443\u0436\u043D\u043E \u0437\u0430\u043A\u043B\u044E\u0447\u0435\u043D\u0438\u0435", "warning", "alert"] : defect.confirmed ? ["\u0423\u0442\u043E\u0447\u043D\u0435\u043D\u043E", "success", "check"] : defect.qty ? ["\u041F\u043E\u0434\u0442\u0432\u0435\u0440\u0434\u0438\u0442\u044C", "warning", "target"] : ["\u041D\u0443\u0436\u0435\u043D \u043E\u0431\u043C\u0435\u0440", "neutral", "ruler"];
+function defectStatus(defect) {
+  if (defect.activeVersion) return ["\u0420\u0430\u0441\u0441\u0447\u0438\u0442\u0430\u043D\u043E", "success", "check"];
+  if (defect.deferred) return ["\u041D\u0443\u0436\u043D\u043E \u0437\u0430\u043A\u043B\u044E\u0447\u0435\u043D\u0438\u0435", "warning", "alert"];
+  if (defect.confirmed) return ["\u0423\u0442\u043E\u0447\u043D\u0435\u043D\u043E", "success", "check"];
+  return defect.qty ? ["\u041F\u043E\u0434\u0442\u0432\u0435\u0440\u0434\u0438\u0442\u044C", "warning", "target"] : ["\u041D\u0443\u0436\u0435\u043D \u043E\u0431\u043C\u0435\u0440", "neutral", "ruler"];
+}
 function defectsView(state2, defect) {
   const { task } = state2;
-  const done = task.defects.filter(defectReady).length;
+  const calculated = task.defects.filter((item) => item.activeVersion).length;
+  const done = calculated || task.defects.filter(defectReady).length;
   return `<section class="workspace-section defects-section">
     <div class="section-title defects-title"><h2>\u0414\u0435\u0444\u0435\u043A\u0442\u044B \u0437\u0430\u0434\u0430\u0447\u0438 <span class="count">${task.defects.length}</span></h2>
-      <div class="completion"><span class="meter" aria-hidden="true"><span style="width:${100 * done / task.defects.length}%"></span></span><span>\u0423\u0442\u043E\u0447\u043D\u0435\u043D\u043E ${done} \u0438\u0437 ${task.defects.length}</span></div>
+      <div class="completion"><span class="meter" aria-hidden="true"><span style="width:${100 * done / task.defects.length}%"></span></span><span>${calculated ? "\u0420\u0430\u0441\u0441\u0447\u0438\u0442\u0430\u043D\u043E" : "\u0423\u0442\u043E\u0447\u043D\u0435\u043D\u043E"} ${done} \u0438\u0437 ${task.defects.length}</span></div>
     </div>
     <div class="defect-list" role="group" aria-label="\u0414\u0435\u0444\u0435\u043A\u0442\u044B \u0437\u0430\u0434\u0430\u0447\u0438">
       ${task.defects.map((item, index) => {
@@ -1126,7 +1200,7 @@ function defectsView(state2, defect) {
     <div class="dialog-heading"><div class="agent-mark">${icon("spark", 20)}</div><div><h2>\u0414\u0438\u0430\u043B\u043E\u0433 \u043F\u043E \u0434\u0435\u0444\u0435\u043A\u0442\u0443</h2><p>${h(defect.title)}</p></div>
       ${button("\u0418\u0441\u0442\u043E\u0440\u0438\u044F", "history", { style: "quiet compact", icon: "history" })}
     </div>
-    ${clarification(task, defect)}
+    ${clarification(state2, defect)}
     ${task.messages.length ? `<div class="chat-thread">${task.messages.slice(-2).map((item) => `<div class="user-message">${h(item.text)}</div><div class="agent-message">${icon("spark", 16)}<p>${h(item.answer)}</p></div>`).join("")}</div>` : ""}
     <form class="composer" data-form="message">
       <textarea name="text" rows="2" placeholder="\u0423\u0442\u043E\u0447\u043D\u0438\u0442\u0435 \u0443\u0441\u043B\u043E\u0432\u0438\u0435 \u0440\u0430\u0431\u043E\u0442 \u0438\u043B\u0438 \u0437\u0430\u0434\u0430\u0439\u0442\u0435 \u0432\u043E\u043F\u0440\u043E\u0441\u2026" aria-label="\u0421\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u0435 \u0430\u0433\u0435\u043D\u0442\u0443"></textarea>
@@ -1137,8 +1211,10 @@ function defectsView(state2, defect) {
     </form>
   </section>`;
 }
-function clarification(task, defect) {
+function clarification(state2, defect) {
+  const { task } = state2;
   const allDone = task.defects.every(defectReady);
+  const canCalculateDefect = task.defectWorkflow && task.defects.length > 1 && defectReady(defect);
   const onFile = defect.sourceId && task.files.find((file) => file.id === defect.sourceId);
   const source = onFile && `<button type="button" class="inline-source" data-action="source-evidence" data-id="${h(onFile.id)}">${icon("file", 15)} \u0421\u0442\u0440. ${h(defect.page)} \u0430\u043A\u0442\u0430 ${icon("ext", 13)}</button>`;
   return `<article class="card clarification">
@@ -1152,11 +1228,12 @@ function clarification(task, defect) {
     </div>
     ${defect.solution ? `<div class="solution"><span>\u0421\u043F\u043E\u0441\u043E\u0431 \u0440\u0435\u043C\u043E\u043D\u0442\u0430</span><strong>${h(defect.solution)}</strong></div>` : ""}
     <div class="clarification-actions">
-      ${allDone ? button("\u041E\u0442\u043A\u0440\u044B\u0442\u044C \u0412\u041E\u0420", "stage", { id: 2, style: "primary", icon: "table" }) : ""}
+      ${canCalculateDefect ? button(defect.activeVersion ? "\u0420\u0435\u0437\u0443\u043B\u044C\u0442\u0430\u0442 \u043F\u043E \u0434\u0435\u0444\u0435\u043A\u0442\u0443" : "\u0420\u0430\u0441\u0441\u0447\u0438\u0442\u0430\u0442\u044C \u0434\u0435\u0444\u0435\u043A\u0442", "defect-calculation", { id: defect.id, style: "primary", icon: "table" }) : ""}
+      ${allDone && !state2.scope ? button("\u041E\u0442\u043A\u0440\u044B\u0442\u044C \u0412\u041E\u0420", "stage", { id: 2, style: canCalculateDefect ? "secondary" : "primary", icon: "table" }) : ""}
       ${!defect.confirmed && defect.qty && defect.solution && !defect.deferred ? button("\u041F\u043E\u0434\u0442\u0432\u0435\u0440\u0434\u0438\u0442\u044C \u0437\u043D\u0430\u0447\u0435\u043D\u0438\u0435", "confirm-measure", { id: defect.id, style: "primary", icon: "check" }) : ""}
       ${button(defect.qty ? "\u0423\u0442\u043E\u0447\u043D\u0438\u0442\u044C \u043E\u0431\u043C\u0435\u0440" : "\u0412\u0432\u0435\u0441\u0442\u0438 \u043E\u0431\u043C\u0435\u0440", "measure", { id: defect.id, style: defect.qty ? "secondary" : "primary", icon: "edit" })}
       ${!defect.qty && !defect.deferred ? button("\u041D\u0443\u0436\u043D\u043E \u0437\u0430\u043A\u043B\u044E\u0447\u0435\u043D\u0438\u0435", "defer", { id: defect.id, style: "quiet" }) : ""}
-      ${defect.confirmed && !allDone ? button("\u0421\u043B\u0435\u0434\u0443\u044E\u0449\u0438\u0439 \u0434\u0435\u0444\u0435\u043A\u0442", "next-defect", { style: "quiet" }) : ""}
+      ${!state2.scope && defect.confirmed && !allDone ? button("\u041A \u0441\u043B\u0435\u0434\u0443\u044E\u0449\u0435\u043C\u0443 \u0443\u0442\u043E\u0447\u043D\u0435\u043D\u0438\u044E", "next-defect", { style: "quiet" }) : ""}
     </div>
   </article>`;
 }
@@ -1164,7 +1241,7 @@ function tableBody(rows, cols) {
   return `<div class="table-wrap" tabindex="0" role="region" aria-label="\u0421\u0442\u0440\u043E\u043A\u0438 \u0434\u043E\u043A\u0443\u043C\u0435\u043D\u0442\u0430"><table><thead><tr>${cols.map((name) => '<th scope="col">' + name + "</th>").join("")}</tr></thead><tbody>${rows.join("")}</tbody></table></div>`;
 }
 function worView(state2) {
-  const { task } = state2;
+  const task = calculationScope(state2.task, state2.scope);
   const ready = task.rows.length > 0 && task.rows.every(rowReady) && task.defects.every(defectReady);
   return `<section class="workspace-section">
     <div class="section-title"><div><h2>\u0412\u0435\u0434\u043E\u043C\u043E\u0441\u0442\u044C \u043E\u0431\u044A\u0451\u043C\u043E\u0432 \u0440\u0430\u0431\u043E\u0442</h2><p>\u0421\u0432\u0435\u0440\u044C\u0442\u0435 \u0441\u043E\u0441\u0442\u0430\u0432, \u043A\u043E\u043B\u0438\u0447\u0435\u0441\u0442\u0432\u043E \u0438 \u043E\u0441\u043D\u043E\u0432\u0430\u043D\u0438\u0435 \u043F\u043E \u043A\u0430\u0436\u0434\u043E\u0439 \u043F\u043E\u0437\u0438\u0446\u0438\u0438.</p></div>
@@ -1181,9 +1258,9 @@ function worView(state2) {
   </section>`;
 }
 function rateView(state2) {
-  const { task } = state2;
+  const task = calculationScope(state2.task, state2.scope);
   const confirmed = task.rows.filter(priceReady).length;
-  const ready = task.settings.checked && confirmed === task.rows.length && !task.activeVersion;
+  const ready = task.settings.checked && task.rows.length > 0 && confirmed === task.rows.length && !task.activeVersion;
   return `<section class="workspace-section">
     <div class="section-title"><div><h2>\u041D\u043E\u0440\u043C\u044B \u0438 \u0446\u0435\u043D\u044B</h2><p>\u041F\u043E\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0435\u043D\u043E ${confirmed} \u0438\u0437 ${task.rows.length} \u043F\u043E\u0437\u0438\u0446\u0438\u0439</p></div>${button("\u0423\u0441\u043B\u043E\u0432\u0438\u044F \u0440\u0430\u0441\u0447\u0451\u0442\u0430", "profile", { icon: "settings" })}</div>
     <div class="card rate-profile"><span class="measure-icon">${icon("coins", 21)}</span><div><strong>${h(task.settings.base)} \xB7 ${h(task.settings.method)}</strong><small>${h(task.settings.region)} \xB7 ${h(task.settings.period)}</small></div>
@@ -1197,10 +1274,21 @@ function rateView(state2) {
   </section>`;
 }
 function shownVersion(state2) {
-  return state2.task.versions.find((item) => item.id === state2.version) ?? state2.task.versions.find((item) => item.id === state2.task.activeVersion) ?? state2.task.versions[0];
+  const scope = calculationScope(state2.task, state2.scope);
+  return scope.versions.find((item) => item.id === state2.version) ?? scope.versions.find((item) => item.id === scope.activeVersion) ?? scope.versions[0];
+}
+function nextCalculationCard(task, defectId) {
+  const next = nextUncalculatedDefect(task, defectId);
+  const done = task.defects.filter((defect) => defect.activeVersion).length;
+  return `<div class="card next-calculation">
+    <span class="agent-mark">${icon("check", 20)}</span>
+    <div><strong>\u0420\u0430\u0441\u0447\u0451\u0442 \u0434\u0435\u0444\u0435\u043A\u0442\u0430 \u0441\u043E\u0445\u0440\u0430\u043D\u0451\u043D</strong>
+    <p>${next ? `\u0421\u043B\u0435\u0434\u0443\u044E\u0449\u0438\u0439: ${h(next.title)} \xB7 \u0440\u0430\u0441\u0441\u0447\u0438\u0442\u0430\u043D\u043E ${done} \u0438\u0437 ${task.defects.length}` : "\u0412\u0441\u0435 \u0434\u0435\u0444\u0435\u043A\u0442\u044B \u0440\u0430\u0441\u0441\u0447\u0438\u0442\u0430\u043D\u044B. \u041C\u043E\u0436\u043D\u043E \u0441\u0444\u043E\u0440\u043C\u0438\u0440\u043E\u0432\u0430\u0442\u044C \u043E\u0431\u0449\u0443\u044E \u0441\u043C\u0435\u0442\u0443."}</p></div>
+    ${next ? button("\u0421\u043B\u0435\u0434\u0443\u044E\u0449\u0438\u0439 \u0434\u0435\u0444\u0435\u043A\u0442", "next-calculation", { style: "primary" }) : button("\u041A \u043E\u0431\u0449\u0435\u0439 \u0441\u043C\u0435\u0442\u0435", "task-calculation", { style: "primary" })}
+  </div>`;
 }
 function resultView(state2) {
-  const { task } = state2;
+  const task = calculationScope(state2.task, state2.scope);
   const version = shownVersion(state2);
   if (!version) return '<section class="workspace-section empty"><h2>\u0420\u0430\u0441\u0447\u0451\u0442\u043E\u0432 \u043F\u043E\u043A\u0430 \u043D\u0435\u0442</h2></section>';
   const current = version.id === task.activeVersion;
@@ -1210,6 +1298,7 @@ function resultView(state2) {
     <div class="section-title"><div><h2>\u0420\u0435\u0437\u0443\u043B\u044C\u0442\u0430\u0442 \u0440\u0430\u0441\u0447\u0451\u0442\u0430</h2><p>\u0412\u0435\u0440\u0441\u0438\u044F ${version.number} \xB7 ${date(version.date)}</p></div>
       <label class="version-select"><span class="sr-only">\u0412\u0435\u0440\u0441\u0438\u044F \u0440\u0430\u0441\u0447\u0451\u0442\u0430</span><select name="version">${task.versions.map((item) => `<option value="${h(item.id)}" ${item.id === version.id ? "selected" : ""}>\u0412\u0435\u0440\u0441\u0438\u044F ${item.number}${item.id === task.activeVersion ? " \xB7 \u0430\u043A\u0442\u0443\u0430\u043B\u044C\u043D\u0430\u044F" : ""}</option>`).join("")}</select></label></div>
     ${!current ? `<div class="notice">${icon("info")} <span>${task.activeVersion ? "\u0410\u0440\u0445\u0438\u0432\u043D\u0430\u044F \u0432\u0435\u0440\u0441\u0438\u044F \u0434\u043E\u0441\u0442\u0443\u043F\u043D\u0430 \u0434\u043B\u044F \u043F\u0440\u043E\u0441\u043C\u043E\u0442\u0440\u0430 \u0438 \u044D\u043A\u0441\u043F\u043E\u0440\u0442\u0430." : "\u041F\u043E\u0441\u043B\u0435 \u0440\u0430\u0441\u0447\u0451\u0442\u0430 \u0434\u0430\u043D\u043D\u044B\u0435 \u0438\u0437\u043C\u0435\u043D\u0438\u043B\u0438\u0441\u044C. \u0414\u043B\u044F \u043D\u043E\u0432\u043E\u0439 \u043F\u0440\u043E\u0432\u0435\u0440\u043A\u0438 \u043F\u0435\u0440\u0435\u0441\u0447\u0438\u0442\u0430\u0439\u0442\u0435 \u0441\u043C\u0435\u0442\u0443."}</span></div>` : ""}
+    ${current && version.defectId && state2.task.defectWorkflow ? nextCalculationCard(state2.task, version.defectId) : ""}
     <div class="card result-summary"><div><span>\u0421\u0443\u043C\u043C\u0430 \u043F\u0440\u043E\u0435\u043A\u0442\u0430 \u0441\u043C\u0435\u0442\u044B</span><strong>${money(version.total)}</strong></div>
       ${pill(version.reviewed ? "\u041F\u0440\u043E\u0432\u0435\u0440\u0435\u043D\u043E \u0441\u043F\u0435\u0446\u0438\u0430\u043B\u0438\u0441\u0442\u043E\u043C" : "\u0427\u0435\u0440\u043D\u043E\u0432\u0438\u043A", version.reviewed ? "success" : "draft", version.reviewed ? "check" : void 0)}</div>
     <div class="tab-strip" aria-label="\u041B\u0438\u0441\u0442\u044B \u0440\u0435\u0437\u0443\u043B\u044C\u0442\u0430\u0442\u0430" role="group">${[["estimate", "\u041F\u0440\u043E\u0435\u043A\u0442 \u0441\u043C\u0435\u0442\u044B"], ["dv", "\u0414\u0435\u0444\u0435\u043A\u0442\u043D\u0430\u044F \u0432\u0435\u0434\u043E\u043C\u043E\u0441\u0442\u044C"], ["resources", "\u0420\u0435\u0441\u0443\u0440\u0441\u043D\u044B\u0439 \u0440\u0430\u0441\u0447\u0451\u0442"]].map(([key, text]) => `<button type="button" data-action="result-tab" data-id="${key}" aria-pressed="${state2.resultTab === key}">${text}</button>`).join("")}</div>
@@ -1240,6 +1329,7 @@ function docPreview(task, defect, file, page) {
 }
 function inspector(state2, defect) {
   const { task } = state2;
+  const scope = calculationScope(task, state2.scope);
   const result = state2.stage === 4 && shownVersion(state2);
   const context = result ? { ...task, ...result } : task;
   const file = (defect && context.files.find((file2) => file2.id === defect.sourceId)) ?? context.files[0];
@@ -1250,8 +1340,8 @@ function inspector(state2, defect) {
     <div class="inspector-body">
       ${state2.inspector === "docs" ? `
         <h3>\u0413\u043E\u0442\u043E\u0432\u043D\u043E\u0441\u0442\u044C \u0434\u043E\u043A\u0443\u043C\u0435\u043D\u0442\u043E\u0432</h3>
-        <div class="doc-status"><span>\u0414\u0435\u0444\u0435\u043A\u0442\u043D\u0430\u044F \u0432\u0435\u0434\u043E\u043C\u043E\u0441\u0442\u044C</span>${pill(task.worConfirmed ? "\u0413\u043E\u0442\u043E\u0432\u0430" : "\u0427\u0435\u0440\u043D\u043E\u0432\u0438\u043A", task.worConfirmed ? "success" : "draft")}</div>
-        <div class="doc-status"><span>\u041F\u0440\u043E\u0435\u043A\u0442 \u0441\u043C\u0435\u0442\u044B</span>${pill(result || task.activeVersion ? "\u0421\u043E\u0445\u0440\u0430\u043D\u0451\u043D" : "\u041E\u0436\u0438\u0434\u0430\u0435\u0442 \u0440\u0430\u0441\u0447\u0451\u0442\u0430", result || task.activeVersion ? "success" : "neutral")}</div>
+        <div class="doc-status"><span>\u0414\u0435\u0444\u0435\u043A\u0442\u043D\u0430\u044F \u0432\u0435\u0434\u043E\u043C\u043E\u0441\u0442\u044C</span>${pill(scope.worConfirmed ? "\u0413\u043E\u0442\u043E\u0432\u0430" : "\u0427\u0435\u0440\u043D\u043E\u0432\u0438\u043A", scope.worConfirmed ? "success" : "draft")}</div>
+        <div class="doc-status"><span>\u041F\u0440\u043E\u0435\u043A\u0442 \u0441\u043C\u0435\u0442\u044B</span>${pill(result || scope.activeVersion ? "\u0421\u043E\u0445\u0440\u0430\u043D\u0451\u043D" : "\u041E\u0436\u0438\u0434\u0430\u0435\u0442 \u0440\u0430\u0441\u0447\u0451\u0442\u0430", result || scope.activeVersion ? "success" : "neutral")}</div>
         <div class="doc-status"><span>\u0420\u0435\u0441\u0443\u0440\u0441\u043D\u044B\u0439 \u0440\u0430\u0441\u0447\u0451\u0442</span>${pill(result?.resources?.length ? "\u0413\u043E\u0442\u043E\u0432" : "\u041D\u0435\u0442 \u0434\u0430\u043D\u043D\u044B\u0445", result?.resources?.length ? "success" : "neutral")}</div>
         ${button("\u0412\u0435\u0440\u0441\u0438\u0438 \u0438 \u0438\u0437\u043C\u0435\u043D\u0435\u043D\u0438\u044F", "history", { icon: "history" })}
       ` : file ? `
@@ -1341,6 +1431,7 @@ var state = {
   page: "task",
   stage: 0,
   defect: null,
+  scope: null,
   inspector: "source",
   resultTab: "estimate",
   previewPage: null,
@@ -1401,11 +1492,12 @@ function form(title2, type, content, submit, id) {
 dialog.addEventListener("close", () => {
   if (dialogReturn?.isConnected) dialogReturn.focus({ preventScroll: true });
 });
-function openTask(task, { focusMain = true } = {}) {
+function openTask(task, { focusMain = true, scope = null } = {}) {
   state.task = task;
   state.page = "task";
-  state.stage = latestStage(task);
-  state.defect = (task.defects.find((item) => !defectReady(item)) ?? task.defects[0])?.id;
+  state.scope = scope;
+  state.stage = latestStage(task, scope);
+  state.defect = scope ?? (task.defects.find((item) => !defectReady(item)) ?? task.defects[0])?.id;
   state.inspector = "source";
   state.resultTab = "estimate";
   state.previewPage = null;
@@ -1415,7 +1507,7 @@ function openTask(task, { focusMain = true } = {}) {
   window.scrollTo(0, 0);
 }
 function changeStage(index) {
-  if (index > latestStage(state.task) && !(index === 4 && state.task.versions.length)) return;
+  if (index > latestStage(state.task, state.scope) && !(index === 4 && calculationScope(state.task, state.scope).versions.length)) return;
   state.stage = index;
   state.previewPage = null;
   state.page = "task";
@@ -1423,6 +1515,10 @@ function changeStage(index) {
   window.scrollTo(0, 0);
 }
 function selectDefect(id) {
+  if (state.scope && id !== state.scope) {
+    state.scope = id;
+    state.version = null;
+  }
   state.defect = id;
   state.inspector = "source";
   state.previewPage = null;
@@ -1434,15 +1530,29 @@ function nextDefect() {
   if (item) selectDefect(item.id);
   else if (state.task.defects.every(defectReady)) changeStage(2);
 }
+function openDefectCalculation(id) {
+  if (!state.task.defectWorkflow || !state.task.defects.some((defect) => defect.id === id)) return;
+  state.scope = id;
+  state.defect = id;
+  state.version = null;
+  state.inspector = "source";
+  state.resultTab = "estimate";
+  changeStage(latestStage(state.task, id));
+}
 function syncTask(task) {
   state.task = task;
   state.tasks = [task, ...state.tasks.filter((item) => item.id !== task.id)];
-  state.stage = Math.min(state.stage, latestStage(task));
+  if (task.needsReparse || !task.defects.some((defect) => defect.id === state.scope)) state.scope = null;
+  state.stage = Math.min(state.stage, latestStage(task, state.scope));
+}
+var scopedCommands = /* @__PURE__ */ new Set(["measure", "defer", "work", "removeWork", "confirmWor", "price", "checkProfile", "calculate"]);
+function fieldsForCommand(type, data) {
+  return state.scope && scopedCommands.has(type) ? { ...data, scopeDefectId: state.scope } : data;
 }
 async function runCommand(type, values, files, goTo) {
-  const task = await agent.command(state.task, type, values, files);
+  const task = await agent.command(state.task, type, fieldsForCommand(type, values), files);
   syncTask(task);
-  if (goTo !== void 0) state.stage = Math.min(goTo, latestStage(task));
+  if (goTo !== void 0) state.stage = Math.min(goTo, latestStage(task, state.scope));
   if (dialog.open) dialog.close();
   render({ focusMain: goTo !== void 0 || !document.activeElement?.dataset.action });
   return task;
@@ -1502,7 +1612,7 @@ function openProfile(profile) {
 function openHistory(task) {
   modal("\u0423\u0442\u043E\u0447\u043D\u0435\u043D\u0438\u044F \u0438 \u0432\u0435\u0440\u0441\u0438\u0438", `
     ${task.versions.length ? '<div class="dialog-list">' + task.versions.map((item) => actionButton(
-    "\u0412\u0435\u0440\u0441\u0438\u044F " + item.number + " \xB7 " + date(item.date) + (item.reviewed ? " \xB7 \u043F\u0440\u043E\u0432\u0435\u0440\u0435\u043D\u043E" : ""),
+    "\u0412\u0435\u0440\u0441\u0438\u044F " + item.number + " \xB7 " + (item.defectId ? item.defects.find((defect) => defect.id === item.defectId)?.title || "\u0414\u0435\u0444\u0435\u043A\u0442" : "\u041E\u0431\u0449\u0430\u044F \u0441\u043C\u0435\u0442\u0430") + " \xB7 " + date(item.date) + (item.reviewed ? " \xB7 \u043F\u0440\u043E\u0432\u0435\u0440\u0435\u043D\u043E" : ""),
     "open-version",
     item.id,
     "file"
@@ -1511,12 +1621,13 @@ function openHistory(task) {
     ${task.messages.length ? "<h3>\u0421\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u044F</h3>" + task.messages.map((item) => `<p><b>\u0412\u044B</b> \xB7 ${h(item.text)}</p><p><b>\u0410\u0433\u0435\u043D\u0442</b> \xB7 ${h(item.answer)}</p>`).join("") : ""}`);
 }
 function exportMenu(task) {
-  const version = state.stage === 4 ? shownVersion(state) : task.versions.find((item) => item.id === task.activeVersion);
-  const enabled = version || task.rows.some((row2) => row2.title);
+  const scope = calculationScope(task, state.scope);
+  const version = state.stage === 4 ? shownVersion(state) : scope.versions.find((item) => item.id === scope.activeVersion);
+  const enabled = version || scope.rows.some((row2) => row2.title);
   modal("\u042D\u043A\u0441\u043F\u043E\u0440\u0442 \u0434\u043E\u043A\u0443\u043C\u0435\u043D\u0442\u043E\u0432", enabled ? `<div class="dialog-list">
     ${version ? actionButton("\u0421\u043A\u0430\u0447\u0430\u0442\u044C \u0414\u0412, \u041B\u0421\u0420 \u0438 \u041B\u0420\u0421\u0420 \xB7 XLSX", "download", "all", "download") : ""}
     ${version ? actionButton("\u0421\u043A\u0430\u0447\u0430\u0442\u044C \u0414\u0412 \u0438 \u041B\u0421\u0420 \xB7 XLSX", "download", "dv-lsr", "download") : ""}
-    ${actionButton(task.worConfirmed || version ? "\u0421\u043A\u0430\u0447\u0430\u0442\u044C \u0414\u0412 \xB7 XLSX" : "\u0421\u043A\u0430\u0447\u0430\u0442\u044C \u0447\u0435\u0440\u043D\u043E\u0432\u0438\u043A \u0414\u0412 \xB7 XLSX", "download", "dv", "download")}</div>
+    ${actionButton(scope.worConfirmed || version ? "\u0421\u043A\u0430\u0447\u0430\u0442\u044C \u0414\u0412 \xB7 XLSX" : "\u0421\u043A\u0430\u0447\u0430\u0442\u044C \u0447\u0435\u0440\u043D\u043E\u0432\u0438\u043A \u0414\u0412 \xB7 XLSX", "download", "dv", "download")}</div>
     ${demo ? '<p class="muted small">\u0423\u0447\u0435\u0431\u043D\u044B\u0435 \u0444\u0430\u0439\u043B\u044B \u0441\u043E\u0434\u0435\u0440\u0436\u0430\u0442 \u0434\u0430\u043D\u043D\u044B\u0435 \u043F\u0440\u0438\u043C\u0435\u0440\u0430. \u0414\u043B\u044F \u0434\u0435\u0439\u0441\u0442\u0432\u0443\u044E\u0449\u0438\u0445 \u0448\u0430\u0431\u043B\u043E\u043D\u043E\u0432 \u0438\u0441\u043F\u043E\u043B\u044C\u0437\u0443\u0435\u0442\u0441\u044F \u044D\u043A\u0441\u043F\u043E\u0440\u0442 \u0430\u0433\u0435\u043D\u0442\u0430.</p>' : ""}` : "<p>\u041F\u043E\u0441\u043B\u0435 \u0434\u043E\u0431\u0430\u0432\u043B\u0435\u043D\u0438\u044F \u0440\u0430\u0431\u043E\u0442 \u043F\u043E\u044F\u0432\u0438\u0442\u0441\u044F \u044D\u043A\u0441\u043F\u043E\u0440\u0442 \u0447\u0435\u0440\u043D\u043E\u0432\u0438\u043A\u0430 \u0432\u0435\u0434\u043E\u043C\u043E\u0441\u0442\u0438.</p>");
 }
 async function openFile(task, id) {
@@ -1578,7 +1689,8 @@ var actions = {
         ${[
       ["defects", "ruler", "\u0423\u0442\u043E\u0447\u043D\u0435\u043D\u0438\u0435 \u0434\u0435\u0444\u0435\u043A\u0442\u043E\u0432", "\u0421\u0432\u0435\u0440\u044C\u0442\u0435 \u043E\u0431\u043C\u0435\u0440 \u0441 \u0444\u0440\u0430\u0433\u043C\u0435\u043D\u0442\u043E\u043C \u0430\u043A\u0442\u0430 \u0438 \u043F\u043E\u0434\u0442\u0432\u0435\u0440\u0434\u0438\u0442\u0435 \u0437\u043D\u0430\u0447\u0435\u043D\u0438\u0435."],
       ["work", "table", "\u0412\u0435\u0434\u043E\u043C\u043E\u0441\u0442\u044C \u0440\u0430\u0431\u043E\u0442", "\u041F\u043E\u0441\u043C\u043E\u0442\u0440\u0438\u0442\u0435 \u0441\u043E\u0441\u0442\u0430\u0432, \u043E\u0431\u044A\u0451\u043C\u044B \u0438 \u043E\u0441\u043D\u043E\u0432\u0430\u043D\u0438\u044F \u0434\u043B\u044F \u043A\u0430\u0436\u0434\u043E\u0439 \u043F\u043E\u0437\u0438\u0446\u0438\u0438."],
-      ["result", "coins", "\u041F\u0440\u043E\u0435\u043A\u0442 \u0441\u043C\u0435\u0442\u044B", "\u041E\u0442\u043A\u0440\u043E\u0439\u0442\u0435 \u0444\u043E\u0440\u043C\u0443\u043B\u0443 \u043F\u043E\u0437\u0438\u0446\u0438\u0438, \u043F\u0440\u043E\u0432\u0435\u0440\u044C\u0442\u0435 \u0440\u0435\u0437\u0443\u043B\u044C\u0442\u0430\u0442 \u0438 \u0441\u043A\u0430\u0447\u0430\u0439\u0442\u0435 Excel."]
+      ["result", "coins", "\u041F\u0440\u043E\u0435\u043A\u0442 \u0441\u043C\u0435\u0442\u044B", "\u041E\u0442\u043A\u0440\u043E\u0439\u0442\u0435 \u0444\u043E\u0440\u043C\u0443\u043B\u0443 \u043F\u043E\u0437\u0438\u0446\u0438\u0438, \u043F\u0440\u043E\u0432\u0435\u0440\u044C\u0442\u0435 \u0440\u0435\u0437\u0443\u043B\u044C\u0442\u0430\u0442 \u0438 \u0441\u043A\u0430\u0447\u0430\u0439\u0442\u0435 Excel."],
+      ["defect-result", "check", "\u0421\u043B\u0435\u0434\u0443\u044E\u0449\u0438\u0439 \u0434\u0435\u0444\u0435\u043A\u0442", "\u041E\u0442\u043A\u0440\u043E\u0439\u0442\u0435 \u0440\u0430\u0441\u0447\u0451\u0442 \u0448\u0442\u0443\u043A\u0430\u0442\u0443\u0440\u043A\u0438 \u0438 \u043F\u0440\u043E\u0434\u043E\u043B\u0436\u0438\u0442\u0435 \u0440\u0430\u0431\u043E\u0442\u0443 \u0441 \u0442\u0440\u0435\u0449\u0438\u043D\u0430\u043C\u0438 \u0432 \u0446\u043E\u043A\u043E\u043B\u0435."]
     ].map(([id, icon2, title2, detail]) => `<button type="button" class="demo-choice" data-action="sample" data-id="${id}">
             <span class="demo-choice-icon">${icon(icon2, 21)}</span><span><strong>${title2}</strong><small>${detail}</small></span>
           </button>`).join("")}
@@ -1587,7 +1699,7 @@ var actions = {
   async sample(checkpoint) {
     const task = await agent.create({ sample: true, checkpoint });
     if (dialog.open) dialog.close();
-    openTask(task);
+    openTask(task, { scope: checkpoint === "defect-result" ? task.defects[0].id : null });
     notify("\u0423\u0447\u0435\u0431\u043D\u044B\u0439 \u043F\u0440\u0438\u043C\u0435\u0440 \u043E\u0442\u043A\u0440\u044B\u0442");
   },
   async "open-task"(id) {
@@ -1600,6 +1712,22 @@ var actions = {
     selectDefect(id);
   },
   "next-defect": nextDefect,
+  "defect-calculation": openDefectCalculation,
+  "next-calculation"() {
+    const next = nextUncalculatedDefect(state.task, state.scope);
+    if (next) openDefectCalculation(next.id);
+  },
+  "task-defects"() {
+    state.scope = null;
+    state.version = null;
+    state.inspector = "source";
+    changeStage(1);
+  },
+  "task-calculation"() {
+    state.scope = null;
+    state.version = null;
+    changeStage(latestStage(state.task));
+  },
   inspector(id) {
     state.inspector = id;
     render();
@@ -1654,7 +1782,8 @@ var actions = {
     notify("\u0414\u0435\u0444\u0435\u043A\u0442 \u043E\u0441\u0442\u0430\u0432\u043B\u0435\u043D \u043D\u0430 \u0443\u0442\u043E\u0447\u043D\u0435\u043D\u0438\u0435");
   },
   work(id) {
-    openWork(state.task, getRecord(state.task.rows, id));
+    const task = calculationScope(state.task, state.scope);
+    openWork(task, getRecord(task.rows, id));
   },
   "remove-work"(id) {
     const item = getRecord(state.task.rows, id);
@@ -1689,7 +1818,11 @@ var actions = {
     openHistory(state.task);
   },
   "open-version"(id) {
+    const version = getRecord(state.task.versions, id);
+    state.scope = version.defectId ?? null;
+    state.defect = state.scope ?? state.defect;
     state.version = id;
+    state.resultTab = "estimate";
     dialog.close();
     changeStage(4);
   },
@@ -1708,8 +1841,9 @@ var actions = {
     exportMenu(state.task);
   },
   async download(format) {
-    const version = state.stage === 4 ? shownVersion(state) : state.task.versions.find((item) => item.id === state.task.activeVersion);
-    const blob = await agent.export(state.task, format, version?.id);
+    const scope = calculationScope(state.task, state.scope);
+    const version = state.stage === 4 ? shownVersion(state) : scope.versions.find((item) => item.id === scope.activeVersion);
+    const blob = await agent.export(state.task, format, version?.id, state.scope);
     download(blob, state.task.id + (version ? "-v" + version.number : "") + "-" + format + ".xlsx");
     dialog.close();
     notify("\u0424\u0430\u0439\u043B \u043F\u043E\u0434\u0433\u043E\u0442\u043E\u0432\u043B\u0435\u043D");
@@ -1793,11 +1927,11 @@ document.addEventListener("submit", async (event) => {
     } else {
       delete data.length;
       delete data.width;
-      const task = await agent.command(state.task, type, data);
+      const task = await agent.command(state.task, type, fieldsForCommand(type, data));
       syncTask(task);
       if (type === "calculate") {
-        state.version = task.activeVersion;
-        state.stage = latestStage(task);
+        state.version = calculationScope(task, state.scope).activeVersion;
+        state.stage = latestStage(task, state.scope);
         state.resultTab = "estimate";
       }
       dialog.close();
@@ -1812,7 +1946,9 @@ document.addEventListener("submit", async (event) => {
     if (submitter) submitter.disabled = false;
     if (completed) {
       render({ focusMain: type !== "message" });
-      if (type === "message") root.querySelector('[name="text"]')?.focus({ preventScroll: true });
+      if (type === "calculate" && state.scope) {
+        root.querySelector('[data-action="next-calculation"], [data-action="task-calculation"]')?.focus();
+      } else if (type === "message") root.querySelector('[name="text"]')?.focus({ preventScroll: true });
     }
   }
 });
