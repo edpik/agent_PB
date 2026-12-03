@@ -54,6 +54,7 @@ function topbar(state) {
     </div>
     ${state.page === 'task' ? `<div class="top-actions">
       <span class="saved">${i('check', 15)} ${state.busy ? 'Сохраняем…' : 'Сохранено'}</span>
+      ${state.demo ? button('Демо', 'demo-scenarios', { icon: 'spark', style: 'compact demo-trigger' }) : ''}
       ${button('Экспорт', 'export-menu', { icon: 'download', style: 'compact' })}
       ${iconButton('Действия с задачей', 'actions', 'more')}
     </div>` : ''}</header>`;
@@ -318,7 +319,7 @@ function referencePage(state) {
 
 function templates(state) {
   return `<section class="subpage"><div class="section-title"><div><h1>Типовые задания</h1><p>Начните с близкого по составу работ случая.</p></div></div>
-    ${state.demo ? `<article class="card template-card"><span class="agent-mark">${i('building', 22)}</span><div><h2>Повреждения фасада</h2><p>Учебный акт с тремя дефектами, обмерами и черновиком ВОР.</p></div>${button('Открыть пример', 'sample', { style: 'primary' })}</article>`
+    ${state.demo ? `<article class="card template-card"><span class="agent-mark">${i('building', 22)}</span><div><h2>Повреждения фасада</h2><p>Учебный акт с тремя дефектами, обмерами и черновиком ВОР.</p></div>${button('Сценарии демо', 'demo-scenarios', { style: 'primary' })}</article>`
       : '<p class="card empty">Подключите каталог утверждённых типовых заданий действующего агента.</p>'}
   </section>`;
 }

@@ -62,7 +62,7 @@ dialog.addEventListener('close', () => {
   if (dialogReturn?.isConnected) dialogReturn.focus({ preventScroll: true });
 });
 
-function openTask(task) {
+function openTask(task, { focusMain = true } = {}) {
   state.task = task;
   state.page = 'task';
   state.stage = latestStage(task);
@@ -72,7 +72,7 @@ function openTask(task) {
   state.previewPage = null;
   state.version = null;
   state.menu = false;
-  render({ focusMain: true });
+  render({ focusMain });
   window.scrollTo(0, 0);
 }
 function changeStage(index) {
@@ -233,7 +233,23 @@ const actions = {
     form('Новая задача', 'new', label('Название задачи', input('title', '', 'autofocus required maxlength="160"')) +
       label('Объект', input('object', '', 'required')), 'Создать задачу');
   },
-  async sample() { openTask(await agent.create({ sample: true })); notify('Учебный пример открыт'); },
+  'demo-scenarios'() {
+    modal('Сценарии демо', `<p class="muted">Выберите этап. Каждый сценарий откроется в отдельной учебной задаче.</p>
+      <div class="demo-scenarios">
+        ${[['defects', 'ruler', 'Уточнение дефектов', 'Сверьте обмер с фрагментом акта и подтвердите значение.'],
+           ['work', 'table', 'Ведомость работ', 'Посмотрите состав, объёмы и основания для каждой позиции.'],
+           ['result', 'coins', 'Проект сметы', 'Откройте формулу позиции, проверьте результат и скачайте Excel.']]
+          .map(([id, icon, title, detail]) => `<button type="button" class="demo-choice" data-action="sample" data-id="${id}">
+            <span class="demo-choice-icon">${i(icon, 21)}</span><span><strong>${title}</strong><small>${detail}</small></span>
+          </button>`).join('')}
+      </div>`);
+  },
+  async sample(checkpoint) {
+    const task = await agent.create({ sample: true, checkpoint });
+    if (dialog.open) dialog.close();
+    openTask(task);
+    notify('Учебный пример открыт');
+  },
   async 'open-task'(id) { openTask(await agent.get(id)); },
   stage(id) { changeStage(Number(id)); },
   defect(id) { selectDefect(id); },
@@ -457,7 +473,7 @@ document.addEventListener('keydown', (event) => {
 
 try {
   state.tasks = await agent.list();
-  if (state.tasks.length) openTask(state.tasks[0]);
+  if (state.tasks.length) openTask(state.tasks[0], { focusMain: false });
   else {
     state.page = 'journal';
     render({ focusMain: true });

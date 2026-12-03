@@ -233,6 +233,27 @@ const commands = {
   }
 };
 
+function sampleAtStage(id, checkpoint) {
+  const task = sampleTask(id, new Date().toISOString());
+  if (checkpoint !== 'work' && checkpoint !== 'result') return task;
+
+  function apply(type, data) {
+    const label = commands[type](task, data);
+    task.events.unshift({ label, date: task.updatedAt });
+  }
+  apply('measure', { id: 'd1', basis: 'Обмер подтверждён по учебному акту, стр. 2' });
+  apply('measure', { id: 'd3', qty: 3, basis: 'Учебный обмер участка: 1,5 × 2 м' });
+  if (checkpoint === 'work') return task;
+
+  apply('confirmWor');
+  for (const work of task.rows) {
+    apply('price', { id: work.id, price: work.price ?? 600, basis: work.priceBasis || 'Учебный сборник · позиция ДЕМО-04', confirmed: true });
+  }
+  apply('checkProfile', task.settings);
+  apply('calculate', { confirmed: true });
+  return task;
+}
+
 export function createDemoAgent(storage = localStorage) {
   const blobs = new Map();
   const read = () => {
@@ -246,7 +267,7 @@ export function createDemoAgent(storage = localStorage) {
     async create(input) {
       const tasks = read();
       const id = 'ПБ-' + String(42 + tasks.length - 1).padStart(3, '0');
-      const task = input.sample ? sampleTask(id, new Date().toISOString()) : blankTask(id, input);
+      const task = input.sample ? sampleAtStage(id, input.checkpoint) : blankTask(id, input);
       write([task, ...tasks]);
       return task;
     },

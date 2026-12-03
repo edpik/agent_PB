@@ -326,3 +326,22 @@ dialog::backdrop { background: #17201970; }
 .dialog-body dl { margin: 0; }
 .dialog-body dt { font-weight: 650; font-size: .85rem; }
 .dialog-body dd { margin: 2px 0 11px; font-size: .86rem; overflow-wrap: anywhere; }
+
+.demo-trigger { color: var(--accent-dark); }
+.demo-scenarios { display: grid; gap: 8px; }
+.demo-choice {
+  display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 11px;
+  padding: 11px; border: 1px solid var(--line); border-radius: 9px;
+  background: #fff; text-align: left;
+}
+.demo-choice:hover { background: var(--canvas); border-color: #b7c8b7; }
+.demo-choice-icon {
+  display: grid; place-items: center; width: 38px; height: 38px;
+  border-radius: 8px; background: var(--accent-tint); color: var(--accent-dark);
+}
+.demo-choice strong, .demo-choice small { display: block; }
+.demo-choice small { margin-top: 2px; color: var(--muted); line-height: 1.4; }
+@media (max-width: 470px) {
+  .crumbs .breadcrumb, .crumbs .breadcrumb + svg { display: none; }
+  .top-actions .button { padding-inline: 8px; gap: 5px; }
+}

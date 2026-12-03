@@ -74,3 +74,16 @@ test('смена исходного замечания требует повто
   assert.equal(parsed.defects[0].quote, updated.remark);
   assert.equal(parsed.defects[0].confirmed, false);
 });
+
+test('демо открывает выбранный этап, сохраняя исходный пример', async () => {
+  const agent = setup();
+  const original = (await agent.list())[0];
+  const work = await agent.create({ sample: true, checkpoint: 'work' });
+  const result = await agent.create({ sample: true, checkpoint: 'result' });
+
+  assert.equal(latestStage(work), 2);
+  assert.equal(latestStage(result), 4);
+  assert.equal(result.versions[0].total, 3021);
+  assert.equal(result.versions[0].reviewed, false);
+  assert.equal((await agent.get(original.id)).revision, original.revision);
+});
