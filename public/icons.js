@@ -1,0 +1,41 @@
+const paths = {
+  brand: '<path d="M12 2.7 21 7v5.3c0 4.2-3.5 7.4-9 9-5.5-1.6-9-4.8-9-9V7l9-4.3Z"/><path d="M8.2 12.2 10.7 15l5.2-5.5"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  grid: '<rect x="3.5" y="3.5" width="7" height="7" rx="1"/><rect x="13.5" y="3.5" width="7" height="7" rx="1"/><rect x="3.5" y="13.5" width="7" height="7" rx="1"/><rect x="13.5" y="13.5" width="7" height="7" rx="1"/>',
+  archive: '<rect x="3.5" y="4" width="17" height="4" rx="1"/><path d="M5 8v11h14V8m-9 4h4"/>',
+  layers: '<path d="m12 3 9 5-9 5-9-5 9-5Zm-9 9 9 5 9-5m-18 4 9 5 9-5"/>',
+  book: '<path d="M12 6.5c-2-2-5-2.5-9-1.5v13c4-1 7-.5 9 1.5 2-2 5-2.5 9-1.5V5c-4-1-7-.5-9 1.5Zm0 0v13"/>',
+  help: '<circle cx="12" cy="12" r="9"/><path d="M9.6 9a2.5 2.5 0 0 1 4.9.5c0 1.7-2.5 2-2.5 3.8m0 3h.01"/>',
+  check: '<path d="m5 12 4 4L19 6"/>',
+  down: '<path d="m6 9 6 6 6-6"/>',
+  left: '<path d="m15 6-6 6 6 6"/>',
+  right: '<path d="m9 6 6 6-6 6"/>',
+  download: '<path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/>',
+  more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
+  building: '<path d="M3 21h18M6 21V5l8-2v18m0-12h4v12M9 8h2m-2 4h2m-2 4h2"/>',
+  file: '<path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10l-7-7Zm0 0v7h7M8 14h8m-8 3h6"/>',
+  ext: '<path d="M13 4h7v7m0-7-9 9m7-1v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
+  target: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  alert: '<path d="M10.3 4.8 3 18a1.4 1.4 0 0 0 1.2 2h15.6a1.4 1.4 0 0 0 1.2-2L13.7 4.8a2 2 0 0 0-3.4 0ZM12 10v4m0 3h.01"/>',
+  spark: '<path d="M12 2c.9 5.3 3.7 8.1 9 9-5.3.9-8.1 3.7-9 9-.9-5.3-3.7-8.1-9-9 5.3-.9 8.1-3.7 9-9Zm7 14v6m-3-3h6"/>',
+  ruler: '<path d="m3 15 12-12 6 6L9 21l-6-6Zm5-5 2 2m1-5 2 2m-8 4 2 2m7-10 2 2"/>',
+  edit: '<path d="m14 5 5 5M4 20l5-.8L20 8l-4-4L5 15l-1 5Z"/>',
+  send: '<path d="M12 19V5m-6 6 6-6 6 6"/>',
+  clip: '<path d="m8 12 6-6a3 3 0 0 1 4 4l-7 7a4 4 0 1 1-6-6l8-8m3 10-6 6"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/>',
+  menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
+  search: '<circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 5 5"/>',
+  x: '<path d="m6 6 12 12M18 6 6 18"/>',
+  history: '<path d="M3 11a9 9 0 1 1 3 8M3 5v6h6m3-4v5l3 2"/>',
+  quote: '<path d="M10 6H5v7h5v-2H7m3 2c0 3-2 5-5 5M20 6h-5v7h5v-2h-3m3 2c0 3-2 5-5 5"/>',
+  table: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M3 14.5h18M10 9v11"/>',
+  coins: '<ellipse cx="9" cy="6" rx="6" ry="3"/><path d="M3 6v5c0 1.7 2.7 3 6 3m-6-3v5c0 1.7 2.7 3 6 3"/><ellipse cx="16" cy="13" rx="5" ry="3"/><path d="M11 13v5c0 1.7 2.2 3 5 3s5-1.3 5-3v-5"/>',
+  folder: '<path d="M3 6h7l2 3h9v10H3V6Z"/>',
+  upload: '<path d="M12 16V4m-5 5 5-5 5 5M4 16v4h16v-4"/>',
+  settings: '<path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2" fill="currentColor"/><circle cx="15" cy="17" r="2" fill="currentColor"/>'
+};
+
+export const icon = (name, size = 18) => '<svg width="' + size + '" height="' + size +
+  '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  (paths[name] ?? '') + '</svg>';

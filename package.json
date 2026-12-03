@@ -1,0 +1,11 @@
+{
+  "name": "pb-agent-ui",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node serve.mjs",
+    "check": "node --check serve.mjs && node --check public/app.js && node --check public/views.js && node --check public/agent.js && node --check public/demo-agent.js && node --check public/workbook.js && node --test"
+  },
+  "engines": { "node": ">=20" }
+}
