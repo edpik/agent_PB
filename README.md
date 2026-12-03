@@ -2,9 +2,18 @@
 
 Интерактивный интерфейс для подготовки ведомости объёмов работ и проекта локальной сметы по замечаниям промышленной безопасности.
 
+[Исходники фронтенда](public/) · [Скриншоты](docs/screenshots/) · [Автономное демо](demo/agent-pb.html)
+
+[![Рабочее место специалиста и просмотр фрагмента акта](docs/screenshots/defects.jpg)](docs/screenshots/)
+
+## Открыть демо
+
+На [странице HTML-файла](demo/agent-pb.html) нажмите **Download raw file** и откройте скачанный `agent-pb.html` в браузере. В файл встроены интерфейс, шрифты и вымышленные данные. Для запуска достаточно браузера.
+
+Чтобы запустить исходники, клонируйте репозиторий и из его корня запустите команду.
+
 ```sh
 npm run dev
-npm run check
 ```
 
 Достаточно Node.js 20 или новее. Откройте `http://localhost:3000`. Порт можно задать через `npm run dev -- --port 3100`.
@@ -26,8 +35,9 @@ npm run check
 
 - [Встраивание и контракт API](INTEGRATION.md)
 - [Дизайн и поведение интерфейса](DESIGN.md)
-- `public/` содержит весь фронтенд. Его можно обслуживать статически на том же origin, что и агент.
-- `public/agent.js` содержит HTTP-адаптер. `public/demo-agent.js` реализует учебный сценарий с тем же интерфейсом.
+- [public/index.html](public/index.html) — точка входа. [public/views.js](public/views.js) — экраны, [public/styles.css](public/styles.css) — стили, [public/app.js](public/app.js) — действия пользователя.
+- [public/agent.js](public/agent.js) содержит HTTP-адаптер. [public/demo-agent.js](public/demo-agent.js) реализует учебный сценарий с тем же интерфейсом.
+- `npm run check` запускает проверки. Для обновления автономного HTML выполните `npm ci`, затем `npm run build:demo`.
 
 ## Deft MCP
 

@@ -254,7 +254,22 @@ function sampleAtStage(id, checkpoint) {
   return task;
 }
 
-export function createDemoAgent(storage = localStorage) {
+function demoStorage() {
+  try {
+    const storage = globalThis.localStorage;
+    storage.getItem(storageKey);
+    return storage;
+  } catch (error) {
+    if (error.name !== 'SecurityError') throw error;
+    const records = new Map();
+    return {
+      getItem: (key) => records.get(key),
+      setItem: (key, value) => records.set(key, value)
+    };
+  }
+}
+
+export function createDemoAgent(storage = demoStorage()) {
   const blobs = new Map();
   const read = () => {
     const value = storage.getItem(storageKey);
